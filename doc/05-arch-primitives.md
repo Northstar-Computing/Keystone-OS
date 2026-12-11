@@ -77,7 +77,7 @@ Complexity: all primitives O(1) except ipi_shootdown O(k) in targets. Space: fix
 
 **Integration Points**
 Depends on: none (consumes Handoff data from 70 at bring-up; handoff-data class, 00).
-Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, as_switch, fences), 20 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 30 (trampoline state, MsrSet), 40 (vectors, entry_depth, per-Cpu), 50 (fences, per-profile doorbell ordering), 52 (doorbell ordering).
+Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, as_switch, fences), 20 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 30 (trampoline state, MsrSet), 40 (vectors, per-Cpu, timer_reprogram), 50 (fences, per-profile doorbell ordering), 52 (doorbell ordering).
 Signatures at the boundary:
 ```text
 fn ipi_resched(cpu: CpuId) -> Result<(), KErr>

@@ -80,7 +80,7 @@ Heap operations: insert and extract O(log n); drain of k events O(k log n). Buck
 8. Entropy is never served before the DRBG is seeded (enforcement: error KErr::Again).
 
 **Integration Points**
-Depends on: 05 (per-Cpu areas, IST stacks, entry_depth, vectors, fences), 01 (mandatory features via handoff data from 70; handoff-data class, 00), 20 (kworkers, safe-point publication). Permitted cycle (00): 40 and 20 (40 owns the WorkBucket and registers its drain entry point; 20 owns the kworker executor).
+Depends on: 05 (per-Cpu areas, IST stacks, vectors, timer_reprogram, fences), 01 (mandatory features via handoff data from 70; handoff-data class, 00), 20 (kworkers, safe-point publication). Permitted cycle (00): 40 and 20 (40 owns the WorkBucket and registers its drain entry point; 20 owns the kworker executor).
 Depended on by: 20 (preemption timer, tick accounting), 30 (ABI data values, getrandom), 50 (MSI-X, deferred completions), 15 (shootdown vectors are 05's), 52 (flow timers, retransmission), 65 (console input platform path, time adjustments).
 Signatures at the boundary:
 ```text
