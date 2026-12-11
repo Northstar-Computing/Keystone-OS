@@ -39,7 +39,9 @@ Tss   = struct {                   // one per CPU; holds IST2 (NMI, vector 2) an
                                   // unused in R1 and reserved (R5-R5-10)
     ist: [*u8; 3], rsp0: *u8,
 }
-MsrSet = struct {                  // programmed at bring-up; owner of the values
+MsrSet = struct {                  // programmed at bring-up; owner of the values.
+                                  // Bring-up also sets CR4.MCE and clears CR0.AM
+                                  // (R6-R3-1)
     star:     u64,                 // sysret selector layout: ring-0 and ring-3 selectors
     lstar:    u64,                 // syscall stub address (30)
     sfmask:   u64,                 // FMASK: IF, DF, AC cleared on entry
@@ -56,6 +58,8 @@ BatchDesc = struct {              // shootdown batch, reference-counted
 }
 AckState  = enum { Done, Pending, Failed }
 CpuBitmap = u64                   // bit per CPU, 0..63
+Bitmap   = u64                    // bit per CPU, 0..63; CpuBitmap is the
+                                  // ipi_shootdown parameter name (R6-R5-6)
 ```
 Per-profile ordering contract: KS-A (x86-64 TSO) release stores are ordered and plain loads are ordered; KS-B requires acquire loads at consumers and a release barrier before device doorbell stores. Every ordering claim in an L1 or L2 document names its profile through these primitive names.
 

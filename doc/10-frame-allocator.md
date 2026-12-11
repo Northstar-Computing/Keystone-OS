@@ -22,8 +22,8 @@ FrameMeta   = struct {
     domain:   DomainId,
 }                                   // there is no head_of field: the caller routes
                                     // split-block operations through the head FrameId
-                                    // carried by 15's Region.head and 55's cache entry
-                                    // (R4-R2-2)
+                                    // carried by 15's Region.head only (R4-R2-2,
+                                    // R5-R2-7, R6-R4-8)
 
 BuddySpan  = struct {             // buddy-managed span: 4 MiB aligned, 2^k frames
     base:     FrameId,             // base % 1024 == 0
@@ -75,7 +75,7 @@ Transition table (all transitions are single CAS operations on FrameWord; R2-R2-
 
 `free(frame, order)`:
 1. Look up FrameMeta; CAS the word from (Owned, 0) to (Reclaim, 0). A mismatched state or order returns `Err(KErr::Invalid)`; this is the double-free and wrong-order guard, and the CAS makes it atomic against concurrent duplicate frees.
-2. The CAS winner inserts into the magazine if order is 0 and space exists (with preemption disabled on the owning CPU), into the edge pool when the frame is edge-classified and the magazine is full, or coalesces upward under the domain lock while the in-domain buddy is Free at the same order. Edge classification is decidable by geometry: a frame is edge-classified when it lies inside none of the domain's BuddySpans, a lookup against Domain.spans (R3-R2-8).
+2. The CAS winner inserts into the magazine if order is 0 and space exists (with preemption disabled on the owning CPU); an edge-classified frame whose magazine is full inserts into the edge pool under the domain lock (R6-R2-6); otherwise the winner coalesces upward under the domain lock while the in-domain buddy is Free at the same order. Edge classification is decidable by geometry: a frame is edge-classified when it lies inside none of the domain's BuddySpans, a lookup against Domain.spans (R3-R2-8).
 3. `drop_ref(frame)`: CAS from (Owned, n) to (Owned, n-1); at zero the releasing CPU completes the free path.
 
 All magazine accesses (pop, insert, refill write) run with preemption disabled on the owning CPU (R2-R2-13).
@@ -90,7 +90,7 @@ Worst case is O(max_order) through the buddy path; the magazine path is O(1). Sp
 3. A failed alloc leaves all counters, lists, pools, magazines, and metadata unchanged (enforcement: error; 92 row VP-10-1).
 4. Frames marked Boot are never returned by alloc; the boot allocator is retired before the first task-context allocation and later use panics. Boot-region retention: boot services code, boot services data, and loader data are marked Boot at handoff until the owning device is reset and its DmaDomain attached (70's quiescence step), then released (R2-R4-3) (enforcement: panic).
 5. The accounting identity `total = free + edges + magazines + owned` holds at every quiescent point (enforcement: audit; 92 row VP-10-3).
-6. For a split huge block the caller routes through the head FrameId carried by 15's Region.head and 55's cache entry: every retain, drop, and free passes the head, the head is freed only when the last sub-mapping drops, the split operation elevates the head's refc to the live sub-mapping count in one stated step, and the last-drop free winner resets every covered frame's word (the word only; there is no head_of field) before list insertion (R3-R2-1, R4-R2-2) (enforcement: Audit: a caller obligation, checked by the Tether source audit; 92 row VP-10-5).
+6. For a split huge block the caller routes through the head FrameId carried by 15's Region.head only: every retain, drop, and free passes the head, the head is freed only when the last sub-mapping drops, the split operation elevates the head's refc to the live sub-mapping count in one stated step, and the last-drop free winner resets every covered frame's word (the word only; there is no head_of field) before list insertion (R3-R2-1, R4-R2-2) (enforcement: Audit: a caller obligation, checked by the Tether source audit; 92 row VP-10-5).
 
 **Integration Points**
 Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).

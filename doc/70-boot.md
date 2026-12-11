@@ -72,4 +72,4 @@ fn ap_entry(cpu: CpuId) -> Result<(), KErr>
 ```
 
 **Known Limitations**
-No CPU or memory hotplug; the online set at boot is final. No suspend, resume, or hibernate in R1. The boot order table is fixed at compile time. If the declared root controller is absent, boot fails with a declared message; the install procedure (above) is the only supported path onto a machine. Recovery boot entries and fallback selection are deferred to R2 (01).
+No CPU or memory hotplug. The online set at boot is final, with one sanctioned exception: the watchdog stall path in 40 may remove a failed CPU post-boot (R6-R3-2). No suspend, resume, or hibernate in R1. The boot order table is fixed at compile time. If the declared root controller is absent, boot fails with a declared message; the install procedure (above) is the only supported path onto a machine. Recovery boot entries and fallback selection are deferred to R2 (01).

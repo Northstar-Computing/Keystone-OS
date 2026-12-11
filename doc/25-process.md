@@ -30,6 +30,11 @@ HandleTable  = struct {
     free:     FifoList<usize>,
     epoch:    AtomicU64,
 }
+KernelReassemblyCharge = AtomicI64  // the global kernel reassembly charge bucket,
+                                  // declared here, owned by 52's reassembly design;
+                                  // bounded by the 52 caps (at most 4 MiB), counted
+                                  // against the kernel reserve (R5-R5-4, R6-R3-5)
+
 Process      = struct {
     id:        ProcessId,
     created:   u64,               // monotonic ns at spawn; the OOM lifetime tie-break
@@ -46,9 +51,7 @@ Process      = struct {
                                   // frames it faulted, and kernel buffers held on its
                                   // behalf (52's socket queues); 55's per-file map is a
                                   // derived diagnostic (R2-R4-8)
-KernelReassembly: AtomicI64,       // the kernel reassembly charge bucket, bounded by the
-                                  // 52 caps (at most 4 MiB), counted against the kernel
-                                  // reserve (R5-R5-4)
+
     image:     ImageId,
 }
 ImageSource  = trait {            // breaks the 25-to-55 call edge; 30 supplies fs_read
@@ -116,8 +119,8 @@ Handle lookup O(1); spawn O(image size) for the copy; teardown O(slots + mapping
 7. Teardown completes without waiting on unbounded device behavior: the reset path bounds the wait (enforcement: audit; 50 owns the bound).
 
 **Integration Points**
-Depends on: 10 (frames, quotas, references), 15 (AS, mappings), 20 (task spawn, stop, safe points), 30 (the fault-safe accessors). ImageSource is defined here; 30 composes 55's fs_read at the spawn handler (composition point, R1-R5-1).
-Depended on by: 30 (spawn family), 50 (rings, in-flight teardown), 52 (socket handles and queue charges), 55 (volume handles), 60 (handles, transfer right), 65 (spawn, runtime). Handle transfer and rights checks happen at the 30 composition point (00).
+Depends on: 10 (frames, quotas, references), 15 (AS, mappings, accessors for user copies), 20 (task spawn, stop, safe points). ImageSource is defined here; 30 composes 55's fs_read at the spawn handler (composition point, R1-R5-1).
+Depended on by: 30 (spawn family), 50 (rings, in-flight teardown), 52 (socket handles and queue charges), 55 (volume handles), 65 (spawn, runtime). Handle transfer and rights checks happen at the 30 composition point (00).
 Signatures at the boundary:
 ```text
 fn process_spawn(img: &dyn ImageSource, path: &Path, args: Args,

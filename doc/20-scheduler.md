@@ -21,8 +21,12 @@ Task         = struct {
                                   // different runqueue (R4-R1-7, R5-R1-2);
                                   // SetWeight does not change it (R2-R1-10)
     ve_base:   u64,               // the vtime of the runqueue the task was last
-                                  // accounted on; recorded at every sleep dequeue
-                                  // and every migration; the rebase input (R5-R1-2)
+                                  // accounted on; initialized to the target runqueue's
+                                  // vtime at the task's first enqueue (with ve, zero
+                                  // initial lag); recorded at every sleep dequeue and
+                                  // every migration; every rebase updates it to
+                                  // vtime_dst atomically with the enqueue
+                                  // (R5-R1-2, R6-R1-4)
     wake_pending: AtomicBool,    // set by wake when the task is observed queued;
                                   // the park sequence rechecks it after self-dequeue
                                   // (R5-R1-3)
@@ -113,7 +117,7 @@ RT throttle (trailing window): each CPU tracks RT consumption in an RtWindow. Di
 Wake path:
 1. Target selection: task.cpu if idle within the same LLC domain, then the least-recently-used idle CPU in the LLC domain, else local enqueue.
 2. Preemption delivery on the target: outranking is the strict order over (class, priority) (R3-R1-7): RT over Fair unconditionally; RT over RT when the woken task's priority number is lower; Fair over Fair only when preempt_if_outranks is set and the vd is strictly earlier. When preemption applies, set need_resched under the target's rq lock and send ipi_resched; the IPI is mandatory for tickless targets, since no tick will deliver it.
-3. An idle target receives the enqueue plus a reschedule IPI. A wake on an on_cpu task defers the enqueue to the switching CPU; the switching CPU clears on_cpu and enqueues the outgoing task in a single rq-lock critical section, and the wake path checks on_cpu under the target runqueue's lock, so no double enqueue can occur (R3-R1-5).
+3. An idle target receives the enqueue plus a reschedule IPI. Wake observation is unified on one bit (R6-R1-1): a wake that finds the task either queued or on_cpu sets wake_pending under the target rq lock and sends ipi_resched; a queued observation additionally proceeds through the enqueue. The switching CPU clears on_cpu and, if wake_pending is set, enqueues the outgoing task (a parking task with wake_pending set aborts the park and is enqueued) in a single rq-lock critical section, so no double enqueue and no lost wake can occur (R3-R1-5, R5-R1-3, R6-R1-1).
 
 Deadline arming: the LAPIC deadline is armed to the earliest of the next timer heap event (40), the running task's slice end, and the RT throttle exhaustion instant. Evaluation points (R4-R1-6): every local runqueue state change performed under the rq lock re-evaluates both the armed deadline and the tickless condition; a tickless CPU whose runnable count exceeds one exits tickless and arms the earliest deadline immediately; the wake path's local-enqueue branch performs this re-evaluation before returning.
 
@@ -125,7 +129,7 @@ Global lock order (THPCS 16.6), outermost first: domain (10) and page cache (55,
 
 Safe points, cancellation, quiescence (R2-R1-6):
 1. Safe points: syscall entry, syscall exit, interrupt return to user, park entry and exit, and explicit checks in long kernel loops; maximum interval SAFE_POINT_INTERVAL.
-2. Cancellation: cancel sets a flag; at the next safe point in kernel mode the operation unwinds with its documented rollback and the task terminates with a Cancelled outcome; in user mode the flag is delivered at interrupt return as a task-kill event. Park sequence (R4-R1-10): arm the timeout timer under the heap lock first, then take the rq lock and dequeue; a timer firing before the park completes observes an on_cpu or queued task, handled by the on_cpu deferral and the idempotent enqueue. Post-dequeue recheck (R5-R1-3): after dequeueing itself, the task rechecks wake_pending under the bucket or rq lock; if set (a wake observed it queued and deferred), the park aborts, the task re-enqueues itself, and the waiter protocol proceeds through its wake branch. wake-on-queued sets wake_pending rather than being a no-op.
+2. Cancellation: cancel sets a flag; at the next safe point in kernel mode the operation unwinds with its documented rollback and the task terminates with a Cancelled outcome; in user mode the flag is delivered at interrupt return as a task-kill event. Park sequence (R4-R1-10): arm the timeout timer under the heap lock first, then take the rq lock and dequeue; a timer firing before the park completes observes an on_cpu or queued task, handled by the on_cpu deferral and the idempotent enqueue. Post-dequeue recheck (R5-R1-3): the park's self-dequeue and the wake_pending recheck are one rq-lock critical section (R6-R1-1); if wake_pending is set, the park aborts, the task re-enqueues itself, and the waiter protocol proceeds through its wake branch. The wake_pending bit is cleared atomically by the consuming recheck (R6-R1-5). The idle body rechecks the runqueue and need_resched before every hlt (R6-R1-1).
 3. Quiescence: quiesce_gen (05) increments at every safe point and every schedule; NMI handlers read it, never increment it. quiescence_wait and cancel send ipi_resched to each target CPU; the delivery and return path is itself a safe point. The tickless entry condition checks a global waiter count that these paths raise before recording generations; a CPU entering tickless with waiters above zero declines tickless and arms a SAFE_POINT_INTERVAL timer.
 4. Preemption: the kernel is preemptible at safe points; preempt_count is nonzero while any spinlock is held.
 

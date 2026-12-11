@@ -69,7 +69,7 @@ Cost: parse O(1) per header with the chain bound; flow lookup O(1) hash; send pa
 5. TCP state transitions are driven only on the flow CPU for a given socket; no two CPUs process one socket concurrently (enforcement: Audit: checked by the Tether source audit; R4-R5-5).
 
 **Integration Points**
-Depends on: 10 (receive frames), 25 (socket handles and queue charges), 30 (the fault-safe accessors), 40 (flow timers, deferred work), 50 (rings, completions, pinning, header scratch domain), 60 (socket readable events, waits), 05 (doorbell ordering, fences).
+Depends on: 10 (receive frames), 25 (socket handles and queue charges), 15 (accessors for the recv copy), 40 (flow timers, deferred work), 50 (rings, completions, pinning, header scratch domain), 60 (socket readable events, waits), 05 (doorbell ordering, fences).
 Depended on by: 30 (socket ops), 65 (the network service). The time service supplies bounded step-monotonic adjustments to 40.
 Signatures at the boundary:
 ```text

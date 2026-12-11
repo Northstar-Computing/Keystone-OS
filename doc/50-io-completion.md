@@ -81,7 +81,7 @@ Cost: submission O(n) in batch size, O(1) per entry; completion O(1) per entry p
 7. The sibling-unmap race has a defined outcome: pins own the frame for the device's benefit and the device owns the content until the acknowledgement; the frame is released only after the pin drops, whatever the mapping state (enforcement: audit; stated as the defined behavior, R1-R3-5).
 
 **Integration Points**
-Depends on: 10 (frames), 15 (pin, unpin, direct map), 25 (ring ownership, rights), 30 (the fault-safe accessors), 40 (MSI-X, deferred work), 60 (event handles, waits), 05 (fences, per-profile doorbell ordering).
+Depends on: 10 (frames), 15 (pin, unpin, direct map, accessors for the SQE copy), 25 (ring ownership, rights), 40 (MSI-X, deferred work), 60 (event handles, waits), 05 (fences, per-profile doorbell ordering). Handle resolution at the 30 composition point (00).
 Depended on by: 52 (net ops ride the same rings), 55 (page cache fill and writeback), 30 (entry).
 Signatures at the boundary:
 ```text
