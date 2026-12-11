@@ -126,7 +126,7 @@ Exception records (THPCS 52.3, all eight fields each). RDRAND is mandatory (01) 
 | Compensating controls | process isolation, KASLR, user ASLR, single-operator deployment |
 | Expiration | the earlier of R2 start or 2027-06-30 |
 | Approving authority | the spec owner per 95 (exception approvals are recorded in the round records) |
-| Approval | recorded in reviews/round-2 and reviews/round-3 |
+| Approval | recorded in round-2 and round-3 of the spec owner's round records (maintained outside the repository per 95) |
 
 Audit: security events (image verification failures, grant revocations, OOM kills with dampening counters, entropy state, IOMMU violations, log chain breaks) go to the structured log (65) with bounded formatting; the write path is safe under failure and exhaustion (pre-allocated LogRing).
 

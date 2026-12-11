@@ -51,7 +51,7 @@ RoundRecord  = struct {
 One round:
 1. Five reviewers work independently. Each reviewer reads the four project standards in full and the complete current spec in full. Skimming is prohibited; a reviewer who did not read a document does not review against it.
 2. Each reviewer produces findings against the standards: technical unsoundness, requirement violations, undefended claims, and internal inconsistencies. Where a finding concerns performance, the correction may propose a different design that is faster or better; the disposition chooses the strongest option.
-3. Findings are recorded verbatim in `reviews/round-<n>.md` under the reviewer's section, unedited except for formatting.
+3. Findings are recorded verbatim in the round record `round-<n>.md`, maintained by the spec owner outside the repository (the repository carries no review files), under the reviewer's section, unedited except for formatting. The finding identifiers cited inline in `doc/` refer to these records.
 4. The spec owner writes a disposition for every finding and patches the spec. Dispositions with Rejected carry a technical justification in the round record.
 5. The patched revision is committed and the next round begins against it.
 
