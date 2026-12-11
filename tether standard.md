@@ -1944,6 +1944,902 @@ Every accepted substantial optimization MUST record:
 15. Security impact.
 16. Final decision and reviewer approval.
 
+# PART XVI. MATHEMATICAL REASONING AND DIRECT TETHER IMPLEMENTATION
+
+## 57. Mathematical-to-Code Translation Methodology
+
+### 57.1. Purpose and Scope
+
+This section specifies the engineering methodology by which a developer translates mathematical ideas into executable Tether implementations.
+
+The methodology applies to mathematical expressions, equations, definitions, theorems, proofs, algorithms, recurrences, identities, inequalities, mathematical structures, and complete mathematical procedures.
+
+The objective is to produce an implementation that:
+
+1. Preserves the intended mathematical meaning.
+2. Implements the required mathematical operation rather than merely resembling its notation.
+3. Uses an appropriate computational algorithm.
+4. Selects representations that preserve the required properties of the mathematical domain.
+5. Minimizes computational work, memory consumption, allocation, data movement, and execution overhead.
+6. Exploits the capabilities of Tether and the target architecture.
+7. Has explicit correctness conditions and a defensible verification argument.
+
+This methodology governs the developer's reasoning and implementation process. It does not define an automated mathematical compiler, mathematical intermediate representation, or automatic source-generation subsystem.
+
+The developer performs the translation directly.
+
+### 57.2. Fundamental Translation Model
+
+Mathematical-to-code translation SHALL follow the transformation:
+
+    Mathematical Object
+        -> Mathematical Interpretation
+        -> Computational Meaning
+        -> Executable Procedure
+        -> Representation Selection
+        -> Tether Implementation
+        -> Optimization
+        -> Verification
+
+Each transformation has a distinct responsibility.
+
+**Mathematical interpretation** establishes what the original mathematics actually states.
+
+**Computational meaning** establishes what must be calculated, decided, constructed, enumerated, or demonstrated.
+
+**Executable procedure** determines how the required result can be obtained using finite computational resources.
+
+**Representation selection** determines how mathematical objects and operations are represented on the machine.
+
+**Tether implementation** expresses the procedure using the language's actual semantics and facilities.
+
+**Optimization** reduces computational cost while preserving the implementation's required behavior.
+
+**Verification** establishes that the implementation satisfies its mathematical specification.
+
+A developer MUST NOT skip a transformation merely because the original mathematics appears straightforward.
+
+In particular, a mathematical expression MUST NOT be translated mechanically into syntactically similar source code without first establishing the semantics of its operations.
+
+### 57.3. Step 1: Identify the Mathematical Object
+
+The developer SHALL first determine exactly what mathematical object is being translated.
+
+This requires identifying:
+
+- The mathematical domain.
+- The codomain, where applicable.
+- The objects being manipulated.
+- The parameters defining the problem.
+- The variables that may change.
+- The constants that remain fixed.
+- The relationships between the objects.
+- The operations defined over those objects.
+- The assumptions under which those operations are valid.
+- The conditions under which the result exists.
+- The conditions under which the result is unique.
+- The conditions under which the result is defined.
+- Any constraints imposed on valid inputs or outputs.
+
+The developer SHALL distinguish between mathematical objects that have similar notation but different semantics.
+
+For example, the developer MUST distinguish:
+
+- Integer addition from modular addition.
+- Exact rational division from floating-point division.
+- Mathematical equality from approximate numerical equality.
+- Set membership from sequence indexing.
+- A mathematical function from an executable procedure with side effects.
+- An unbounded integer from a fixed-width machine integer.
+- A finite sum from an infinite series.
+- An exact solution from an approximation.
+
+The distinction MUST be preserved throughout the implementation.
+
+The developer SHALL explicitly resolve every mathematical ambiguity that could affect the result.
+
+An unspecified convention MUST NOT silently become an implementation assumption.
+
+### 57.4. Step 2: Rewrite the Mathematics as Operational Meaning
+
+The developer SHALL explain the mathematical operation independently of its notation.
+
+The objective is to answer:
+
+- What information enters the operation?
+- What information is produced?
+- What relationship must hold between the input and output?
+- What transformations occur?
+- Which quantities must be calculated?
+- Which quantities can be derived from other quantities?
+- Which conditions determine the next operation?
+- What constitutes completion?
+- What constitutes failure?
+- What makes the result correct?
+
+The mathematical statement SHALL be rewritten mentally or in development notes as an operational description.
+
+For example, a mathematical definition of a greatest common divisor does not prescribe a particular executable algorithm.
+
+The developer must determine that the required result is the greatest positive integer dividing both inputs, then select a procedure that obtains that result.
+
+The definition establishes the required result. The algorithm establishes how to obtain it.
+
+These are separate engineering decisions.
+
+The developer SHALL identify whether the mathematical operation requires:
+
+1. Direct evaluation.
+2. Repeated evaluation.
+3. Recursive decomposition.
+4. Iterative refinement.
+5. Enumeration.
+6. Search.
+7. Optimization.
+8. Reduction.
+9. Transformation.
+10. Construction of a witness.
+11. Decision of a proposition.
+12. Approximation.
+13. Symbolic manipulation.
+14. A combination of these operations.
+
+The selected interpretation MUST satisfy the original mathematical definition.
+
+### 57.5. Step 3: Derive the Executable Algorithm
+
+The developer SHALL derive an algorithm from the mathematical requirements.
+
+This is the central reasoning stage.
+
+The developer MUST NOT assume that the notation used to express a mathematical result is the best computational method for obtaining it.
+
+Instead, the developer SHALL investigate the mathematical structure of the problem to identify a suitable procedure.
+
+The derivation SHALL consider:
+
+**A. Direct computation**
+
+Determine whether the result can be obtained directly from a finite expression.
+
+Identify the required operations, their dependencies, and the order in which they must be evaluated.
+
+**B. Algebraic transformation**
+
+Determine whether the expression can be transformed into an equivalent form requiring fewer operations.
+
+Investigate:
+
+- Factorization.
+- Cancellation.
+- Common factors.
+- Common subexpressions.
+- Symmetry.
+- Associativity.
+- Distributivity.
+- Recurrence relations.
+- Closed-form expressions.
+- Equivalent identities.
+- Bounds that eliminate unnecessary calculations.
+
+Every transformation MUST preserve the original result under its applicable assumptions.
+
+**C. Algorithmic substitution**
+
+Determine whether a different algorithm computes the same mathematical object more efficiently.
+
+For example, an operation defined through repeated subtraction may admit a division-based algorithm; an explicitly defined sum may admit a recurrence or closed form.
+
+The developer SHALL compare plausible algorithms rather than automatically implementing the first definition encountered.
+
+**D. Decomposition**
+
+Determine whether the problem can be divided into smaller subproblems.
+
+Identify:
+
+- The decomposition rule.
+- The relationship between subproblems.
+- The combination operation.
+- The base cases.
+- The correctness of the decomposition.
+- The cost of combining results.
+
+**E. State reduction**
+
+Determine whether intermediate mathematical state can be eliminated.
+
+Investigate whether the result depends only on a smaller sufficient state rather than the complete history of computation.
+
+Where valid, retain only the information necessary to calculate the next state or final result.
+
+**F. Reuse**
+
+Identify calculations whose results are required multiple times.
+
+Determine whether they should be:
+
+- Calculated once and reused.
+- Maintained incrementally.
+- Cached.
+- Recomputed because storage costs exceed computation costs.
+- Eliminated through algebraic reformulation.
+
+The algorithm SHALL be selected based on its complete computational behavior, not merely its apparent simplicity.
+
+### 57.6. Step 4: Establish the Mathematical Preconditions
+
+Before implementing the algorithm, the developer SHALL determine the exact conditions under which each operation is valid.
+
+For every important transformation or operation, identify its preconditions.
+
+Examples include:
+
+- A divisor must be nonzero.
+- A denominator must be nonzero.
+- A square root may require a nonnegative real input.
+- A logarithm may require a positive real input.
+- A matrix inverse requires an invertible matrix.
+- A recurrence may require valid initial values.
+- A sorting transformation may require a valid ordering relation.
+- A cancellation may require the cancelled quantity to be nonzero.
+- A division-based simplification may require additional divisibility conditions.
+
+The developer SHALL distinguish between:
+
+1. Preconditions guaranteed by the public input contract.
+2. Preconditions established by an earlier computation.
+3. Preconditions established by an invariant.
+4. Preconditions requiring runtime validation.
+5. Preconditions that cannot be established.
+
+An optimization relying on a precondition MUST NOT be applied unless that precondition is established.
+
+The implementation SHALL handle invalid inputs according to its specified failure behavior.
+
+### 57.7. Step 5: Determine the Required Mathematical Guarantees
+
+The developer SHALL determine which mathematical properties the implementation must preserve.
+
+These may include:
+
+- Exact equality.
+- Integer divisibility.
+- Ordering.
+- Positivity.
+- Non-negativity.
+- Boundedness.
+- Monotonicity.
+- Symmetry.
+- Antisymmetry.
+- Associativity.
+- Commutativity.
+- Idempotence.
+- Orthogonality.
+- Normalization.
+- Conservation.
+- Invertibility.
+- Convergence.
+- Uniqueness.
+- Existence.
+- Termination.
+
+The developer SHALL distinguish properties that are essential to correctness from properties that are merely useful.
+
+This distinction determines which transformations are permissible.
+
+For example, reassociation of integer addition may be valid under unbounded integer semantics, but reassociation of floating-point addition can change the result.
+
+Likewise, replacing an exact computation with an approximation is permissible only when the specification permits approximation and defines the acceptable error.
+
+### 57.8. Step 6: Select the Computational Representation
+
+The developer SHALL select a machine representation for every mathematical object that participates in the implementation.
+
+The representation MUST support the mathematical operations required by the algorithm.
+
+Representation selection SHALL consider:
+
+1. Value range.
+2. Precision.
+3. Exactness.
+4. Sign representation.
+5. Overflow behavior.
+6. Underflow behavior.
+7. Rounding behavior.
+8. Required arithmetic operations.
+9. Memory footprint.
+10. Execution cost.
+11. Conversion cost.
+12. Intermediate-value growth.
+13. Target architecture capabilities.
+
+The developer SHALL calculate or establish the possible ranges of intermediate values, not merely the ranges of final results.
+
+A final result fitting within a machine type does not establish that all intermediate computations fit within that type.
+
+The developer SHALL choose among suitable representations, including:
+
+- Native fixed-width integers.
+- Wider fixed-width integers.
+- Arbitrary-precision integers.
+- Exact rational representations.
+- Floating-point representations.
+- Fixed-point representations.
+- Decimal representations.
+- Modular representations.
+- Packed representations.
+- Specialized domain-specific representations.
+
+The selection SHALL be based on the actual mathematical requirements.
+
+**Exactness requirement:** If the mathematical specification requires exact results, the implementation MUST use a representation and operation sequence that preserve exactness.
+
+Floating-point arithmetic MUST NOT be substituted for exact arithmetic merely because it is faster.
+
+**Range requirement:** If fixed-width arithmetic is selected, the developer MUST establish that all permitted computations remain within the representable range or define explicit overflow handling.
+
+**Precision requirement:** If approximate arithmetic is permitted, the developer MUST establish an appropriate precision and error model.
+
+### 57.9. Step 7: Translate Mathematical Operations into Machine Operations
+
+The developer SHALL map each mathematical operation to an appropriate executable operation.
+
+For every operation, determine:
+
+- Its mathematical meaning.
+- Its Tether operation.
+- Its operand representation.
+- Its result representation.
+- Its preconditions.
+- Its possible failure conditions.
+- Its execution cost.
+- Its effect on program state.
+- Its interaction with surrounding operations.
+
+The developer MUST account for differences between mathematical and machine semantics.
+
+This includes:
+
+**Addition and subtraction**
+
+Establish range safety, signedness, overflow semantics, and whether the operation is exact.
+
+**Multiplication**
+
+Establish intermediate width, overflow behavior, and whether multiplication can be replaced by a mathematically equivalent cheaper operation.
+
+**Division**
+
+Establish divisor validity, quotient semantics, remainder semantics, rounding behavior, and whether exact divisibility is required.
+
+**Exponentiation**
+
+Determine whether repeated multiplication, exponentiation by squaring, specialized exponentiation, or a closed form is appropriate.
+
+**Comparison**
+
+Establish whether comparison is exact, approximate, lexicographic, structural, or domain-specific.
+
+**Logical operations**
+
+Preserve truth conditions, short-circuit behavior, and any required evaluation ordering.
+
+**Bitwise operations**
+
+Use them only when their relationship to the mathematical domain is established.
+
+**Conversions**
+
+Determine whether conversion is exact, narrowing, widening, saturating, checked, or approximate.
+
+The developer SHALL NOT treat operations with similar syntax as interchangeable when their semantics differ.
+
+### 57.10. Step 8: Derive the Program's Control Flow
+
+The developer SHALL translate the algorithm's logical structure into explicit executable control flow.
+
+The translation SHALL preserve the mathematical decision structure.
+
+For each conditional expression, determine:
+
+- The proposition being tested.
+- The conditions under which it is true.
+- The conditions under which it is false.
+- Whether the cases are exhaustive.
+- Whether the cases overlap.
+- Whether case ordering affects correctness.
+
+For each iteration, determine:
+
+- The initial state.
+- The iteration condition.
+- The state transition.
+- The invariant.
+- The termination condition.
+- The resulting state.
+- The behavior if the expected termination condition is not reached.
+
+For each recursive definition, determine:
+
+- The base case.
+- The recursive case.
+- The reduction in problem size.
+- The termination argument.
+- The maximum recursion depth.
+- Whether repeated subproblems exist.
+- Whether an iterative implementation is preferable.
+
+The developer SHALL convert mathematical case distinctions into executable branches without omitting valid cases.
+
+Where an algorithm admits multiple control-flow structures, the developer SHALL choose the structure that preserves clarity and correctness while minimizing unnecessary execution overhead.
+
+### 57.11. Step 9: Translate Mathematical Definitions into Functions
+
+A mathematical function defines a relationship between inputs and outputs.
+
+A Tether function is an executable construct with concrete parameter types, return types, evaluation behavior, and potentially observable effects.
+
+The developer SHALL establish the correspondence between them.
+
+For every mathematical function, determine:
+
+1. Its domain.
+2. Its codomain.
+3. Its input constraints.
+4. Its output requirements.
+5. Its defining relationship.
+6. Its computational procedure.
+7. Its termination behavior.
+8. Its failure behavior.
+9. Its required precision.
+10. Its side-effect requirements.
+
+The function signature SHALL represent the mathematical interface as accurately as the language permits.
+
+The implementation SHALL preserve the mathematical function's required behavior over its supported input domain.
+
+A mathematically total function MUST NOT accidentally become partial because of unchecked machine limitations.
+
+Where the machine cannot represent every mathematically valid input or output, the implementation SHALL define the supported domain and failure behavior explicitly.
+
+### 57.12. Step 10: Translate Mathematical Proofs into Implementation Reasoning
+
+Mathematical proofs provide more than evidence that a result is true. They frequently contain the structure needed to derive an algorithm.
+
+The developer SHALL inspect proofs for executable constructions, recurrences, bounds, invariants, and transformations.
+
+The translation SHALL distinguish:
+
+**Constructive proofs**
+
+These may directly provide a method for producing an object satisfying a property.
+
+The developer SHALL identify the construction and translate its operations into executable steps.
+
+**Inductive proofs**
+
+These may establish recursive or iterative procedures.
+
+The developer SHALL identify the base case, induction hypothesis, and transition that establishes the next case.
+
+**Existence proofs**
+
+The developer SHALL determine whether the proof actually constructs a witness.
+
+A nonconstructive existence proof MUST NOT be treated as an executable construction without an additional algorithm.
+
+**Uniqueness proofs**
+
+These establish that a result is uniquely determined, but do not necessarily provide an efficient way to calculate it.
+
+The developer SHALL derive or select a separate computational method where necessary.
+
+**Bound proofs**
+
+These can establish safe integer ranges, iteration limits, memory requirements, and termination bounds.
+
+The developer SHOULD use these results to justify representation and optimization decisions.
+
+**Invariant proofs**
+
+These establish properties maintained throughout an algorithm.
+
+The developer SHALL translate relevant invariants into implementation assertions, verification conditions, or documented correctness arguments.
+
+A proof's conclusion MUST NOT be assumed to imply an efficient algorithm.
+
+### 57.13. Step 11: Select the Most Efficient Mathematical Form
+
+Before writing the final implementation, the developer SHALL investigate whether the derived algorithm can be simplified further.
+
+The developer SHALL consider:
+
+- Whether a closed form exists.
+- Whether a recurrence avoids repeated evaluation.
+- Whether a factorization reduces operation count.
+- Whether common terms can be calculated once.
+- Whether an intermediate value is unnecessary.
+- Whether a data structure can be eliminated.
+- Whether a sequence can be generated incrementally.
+- Whether a calculation can be performed in place.
+- Whether an operation can be combined with another operation.
+- Whether the algorithm can avoid unnecessary branches.
+- Whether a smaller state is sufficient.
+- Whether the computation can be terminated early under a proven condition.
+- Whether the input structure permits a specialized algorithm.
+
+The developer SHALL compare mathematically equivalent formulations using their actual computational costs.
+
+An expression requiring fewer mathematical symbols is not necessarily computationally cheaper.
+
+An algorithm with fewer arithmetic operations is not necessarily faster if it introduces expensive memory access, branching, conversions, or dependencies.
+
+The selected formulation SHOULD minimize total execution cost while preserving the required semantics.
+
+### 57.14. Step 12: Translate Sums, Products, and Sequences
+
+For a mathematical summation or product, the developer SHALL establish:
+
+- The index domain.
+- The initial index.
+- The terminal index.
+- The increment.
+- The empty-domain result.
+- The accumulator's initial value.
+- The accumulator's representation.
+- The order of evaluation.
+- The intermediate range.
+- The final result requirements.
+
+The developer SHALL determine whether the operation admits:
+
+1. A direct closed form.
+2. A recurrence.
+3. An incremental update.
+4. A loop.
+5. A tree reduction.
+6. A parallel reduction.
+7. A specialized numerical algorithm.
+
+For finite sums, the implementation MUST preserve the intended set of terms and their multiplicities.
+
+For infinite sums, the developer MUST identify a valid finite approximation or other executable interpretation.
+
+For products, the developer SHALL consider intermediate growth and whether a mathematically valid alternative representation is required.
+
+The developer SHALL account for the fact that changing reduction order may change floating-point results.
+
+### 57.15. Step 13: Translate Matrices and Higher-Dimensional Mathematics
+
+For matrices, tensors, vectors, and related structures, the developer SHALL establish:
+
+- Dimensionality.
+- Shape constraints.
+- Element domain.
+- Storage layout.
+- Indexing convention.
+- Required algebraic operations.
+- Sparsity characteristics.
+- Validity conditions.
+- Output shape.
+- Intermediate storage requirements.
+
+The developer SHALL select algorithms based on the structure of the operands.
+
+The developer SHOULD investigate:
+
+- Dense versus sparse representations.
+- Row-major versus column-major layouts.
+- Contiguous access.
+- Cache locality.
+- Blocking and tiling.
+- Vectorization.
+- Fused operations.
+- Reuse of intermediate decompositions.
+- In-place transformations.
+- Parallel execution.
+- Numerical stability.
+
+The implementation MUST preserve dimensional and algebraic constraints.
+
+A dimensionally invalid mathematical operation MUST NOT become an unchecked memory access or silently produce a malformed result.
+
+### 57.16. Step 14: Derive and Maintain Invariants
+
+Every nontrivial iterative or stateful algorithm SHALL have its important invariants identified.
+
+The developer SHALL derive invariants from the mathematical definition and algorithmic transition.
+
+An invariant MUST:
+
+1. Hold before the first iteration.
+2. Remain true after every valid transition.
+3. Support the correctness argument.
+4. Relate the current program state to the intended mathematical result.
+
+The developer SHALL identify invariants concerning:
+
+- Value ranges.
+- Ordering.
+- Index bounds.
+- Conservation.
+- Positivity.
+- Normalization.
+- Structural validity.
+- Partial results.
+- Accumulated error.
+- Remaining work.
+- Loop progress.
+
+Where useful, invariants SHOULD be expressed as assertions or checked through verification.
+
+The developer MAY eliminate redundant runtime checks only when the relevant invariant is established and remains valid under all permitted execution paths.
+
+### 57.17. Step 15: Establish Termination
+
+Every algorithm intended to terminate SHALL have an explicit termination argument.
+
+The developer SHALL identify a termination measure or another valid argument demonstrating that execution eventually reaches its completion condition.
+
+For iterative algorithms, this may be:
+
+- A decreasing nonnegative integer.
+- A bounded iteration count.
+- A finite search space.
+- A monotonically advancing index.
+- A convergent process with a valid stopping rule.
+- A finite sequence of state transitions.
+
+For recursive algorithms, the developer SHALL establish that recursive calls make progress toward a base case.
+
+A mathematical process that does not necessarily terminate MUST NOT be represented as an unbounded computation without an explicit execution policy.
+
+For approximation algorithms, the developer SHALL define the stopping condition, iteration budget, or convergence requirement.
+
+### 57.18. Step 16: Translate the Algorithm into Tether
+
+Only after the mathematical operation, algorithm, representations, and correctness conditions are established SHALL the developer write the final Tether implementation.
+
+The developer SHALL use Tether's actual language semantics and facilities.
+
+This includes:
+
+- Static types.
+- Generic types.
+- Ownership.
+- Borrowing.
+- Lifetimes.
+- Mutability.
+- Function boundaries.
+- Control flow.
+- Error handling.
+- Memory allocation.
+- Collection types.
+- Iterators.
+- Numeric types.
+- Concurrency.
+- Unsafe operations, where permitted.
+- Target-specific facilities.
+
+The translation SHALL map each algorithmic operation to the smallest appropriate set of Tether operations that preserves its semantics.
+
+The developer SHALL avoid introducing abstractions, allocations, conversions, or intermediate objects that are unnecessary for the mathematical operation.
+
+However, implementation density MUST NOT justify violating type safety, ownership rules, memory safety, or the specified behavior.
+
+### 57.19. Step 17: Minimize Intermediate Work
+
+The developer SHALL inspect the implementation for unnecessary intermediate computation.
+
+For each intermediate value, determine:
+
+- Whether it is mathematically necessary.
+- Whether it is used more than once.
+- Whether it can be computed directly into its destination.
+- Whether it can be replaced with a smaller representation.
+- Whether it can be reused.
+- Whether it can be eliminated through algebraic transformation.
+- Whether retaining it is cheaper than recomputing it.
+
+The developer SHOULD minimize:
+
+- Temporary allocations.
+- Unnecessary copies.
+- Redundant conversions.
+- Repeated calculations.
+- Intermediate collections.
+- Unnecessary function calls.
+- Excessive abstraction overhead.
+- Unnecessary synchronization.
+- Redundant branches.
+- Unnecessary memory traffic.
+
+The implementation SHOULD maintain only the state required to produce the result.
+
+The developer SHALL distinguish between mathematically necessary intermediate values and implementation artifacts introduced by the chosen translation.
+
+### 57.20. Step 18: Optimize for Tether and the Target Machine
+
+After obtaining a correct implementation, the developer SHALL investigate machine-level optimization opportunities.
+
+Optimization SHALL be guided by the actual algorithm and target architecture.
+
+The developer SHOULD consider:
+
+- Native instruction widths.
+- Register pressure.
+- Instruction selection.
+- SIMD capabilities.
+- Cache behavior.
+- Memory bandwidth.
+- Data alignment.
+- Branch prediction.
+- Instruction latency.
+- Instruction throughput.
+- Integer multiplication and division costs.
+- Floating-point execution characteristics.
+- Loop overhead.
+- Inlining.
+- Specialization.
+- Parallel execution.
+
+The developer SHALL distinguish algorithmic optimization from instruction-level optimization.
+
+Algorithmic improvements SHOULD be investigated first when they reduce asymptotic complexity or eliminate substantial repeated work.
+
+Low-level optimization MUST NOT introduce behavior inconsistent with the mathematical specification.
+
+### 57.21. Step 19: Validate Mathematical Equivalence
+
+The implementation SHALL be compared against the mathematical specification.
+
+The developer SHALL establish that the implementation computes the required mathematical result for every supported input.
+
+The validation SHALL consider:
+
+1. Input-domain correspondence.
+2. Output-domain correspondence.
+3. Operation correspondence.
+4. Control-flow correspondence.
+5. Preservation of invariants.
+6. Termination.
+7. Representation correctness.
+8. Error and failure behavior.
+9. Boundary conditions.
+10. Numerical error, where applicable.
+
+The developer SHOULD use multiple independent validation methods where practical.
+
+These may include:
+
+- Mathematical derivation.
+- Formal proofs.
+- SMT solving.
+- Exact arithmetic.
+- Property-based testing.
+- Differential testing.
+- Boundary testing.
+- Exhaustive testing over bounded domains.
+- Independent reference implementations.
+- Runtime assertions.
+
+Testing alone MUST NOT be described as a proof of universal correctness.
+
+### 57.22. Step 20: Perform Adversarial Mathematical Testing
+
+The developer SHALL test inputs that expose incorrect assumptions and representation failures.
+
+Testing SHALL include applicable cases such as:
+
+- Zero.
+- One.
+- Negative values.
+- Empty inputs.
+- Singleton inputs.
+- Maximum representable values.
+- Minimum representable values.
+- Overflow boundaries.
+- Division boundaries.
+- Degenerate matrices.
+- Singular systems.
+- Repeated values.
+- Duplicate elements.
+- Highly unbalanced inputs.
+- Worst-case algorithmic inputs.
+- Nonconvergent cases.
+- Invalid mathematical domains.
+
+The developer SHALL test conditions where algebraic transformations cease to be valid.
+
+The purpose is not merely to test typical behavior, but to challenge the assumptions on which the translation depends.
+
+### 57.23. Step 21: Optimize Without Changing Meaning
+
+Every optimization SHALL be treated as a transformation of an already established implementation.
+
+The developer SHALL determine:
+
+- The original behavior.
+- The proposed transformation.
+- The mathematical identity or machine-level equivalence supporting it.
+- The preconditions required.
+- The possible semantic differences.
+- The expected performance benefit.
+- The verification required.
+
+An optimization MUST NOT be accepted solely because it appears faster or produces the expected result on a small collection of examples.
+
+The developer SHALL reject transformations that violate required exactness, ordering, numerical behavior, memory safety, or other specified properties.
+
+Where the transformation changes permitted numerical error, the new error behavior MUST be established against the specification.
+
+### 57.24. Step 22: Measure the Actual Implementation
+
+The developer SHALL measure performance rather than infer it solely from source appearance.
+
+Measurements SHOULD include the relevant dimensions of:
+
+- Execution time.
+- Throughput.
+- Latency.
+- Instruction count.
+- Allocation count.
+- Memory consumption.
+- Cache behavior.
+- Branch behavior.
+- Scaling with input size.
+- Parallel efficiency.
+
+The developer SHALL use representative inputs and include adversarial inputs where relevant.
+
+A proposed optimization SHOULD be retained only when its measured benefit justifies its complexity and does not compromise correctness.
+
+### 57.25. Required Translation Record
+
+For substantial mathematical implementations, the developer SHOULD maintain a concise engineering record containing:
+
+1. Original mathematical requirement.
+2. Mathematical interpretation.
+3. Input and output domains.
+4. Assumptions and preconditions.
+5. Selected algorithm.
+6. Reason for algorithm selection.
+7. Rejected alternatives where consequential.
+8. Representation decisions.
+9. Intermediate range and precision analysis.
+10. Correctness argument.
+11. Termination argument.
+12. Important invariants.
+13. Tether-specific implementation decisions.
+14. Optimization decisions.
+15. Verification evidence.
+16. Known limitations.
+
+The record MUST distinguish mathematical guarantees from implementation guarantees and empirical observations.
+
+### 57.26. Final Translation Standard
+
+A mathematical implementation is acceptable only when the developer can explain:
+
+- What the mathematics means.
+- Why the selected algorithm computes the required result.
+- Why its operations are valid.
+- Why its representations preserve the required properties.
+- Why its control flow implements the algorithm.
+- Why it terminates when termination is required.
+- Why its optimizations preserve correctness.
+- Why its Tether implementation is safe.
+- Why its performance characteristics are acceptable.
+- What evidence establishes its correctness.
+
+The final implementation SHALL be a direct, faithful, efficient executable realization of the mathematical idea.
+
+The developer MUST optimize the translation, not distort the mathematics to accommodate an unnecessarily poor implementation.
+
+The governing principle is:
+
+**Understand the mathematics completely, derive the best executable method, represent its objects correctly, express that method directly in Tether, eliminate unnecessary work, and establish that the resulting program still computes exactly what the mathematics requires.**
 ---
 
 # PART XVI. GOVERNING PRINCIPLES
