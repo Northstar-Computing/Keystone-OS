@@ -94,7 +94,7 @@ Worst case is O(max_order) through the buddy path; the magazine path is O(1). Sp
 
 **Integration Points**
 Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).
-Depended on by: 15 (alloc, free, retain, drop_ref), 25 (frame quotas, charged counter), 50 (pin frames), 52 (receive frames), 55 (page cache frames), 60 (grant references via retain).
+Depended on by: 15 (alloc, free, retain, drop_ref), 20 (kernel, worker, and idle stacks), 25 (frame quotas, charged counter), 50 (pin frames), 52 (receive frames), 55 (page cache frames), 60 (grant references via retain).
 Signatures at the boundary:
 ```text
 fn alloc(order: u8, dom: DomainId) -> Result<FrameId, KErr>

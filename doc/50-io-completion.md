@@ -59,7 +59,7 @@ PRP model (R1-R3-6): PRP1 carries the buffer start at an arbitrary offset; PRP2 
 2. Validate the user-published indices against the authoritative kernel copies: sq.tail monotonic non-decreasing, the difference from the consumed count bounded by capacity, masked at use; a violation returns `KErr::Invalid` with a logged counter; user tampering with kernel-written fields (cq.tail, sq.head) is detected by the same monotonicity check.
 3. Pre-pin all entries: `pin` (15) elevates refc for every buffer page and registers the request's IOVA range in the device arena. A pin or map failure before the head advance aborts the whole batch atomically (invariant 6).
 4. Advance the SQ head with a release store; on KS-A a release store suffices, on KS-B an acquire load is required at the consumer (per-profile rule named per 05).
-5. Submit each entry to the device queue. A per-entry failure after the head advance produces an error CQE for that entry before the syscall returns; the CQE count always equals the consumed count.
+5. Submit per op class (R5-R3-2): storage ops (Read, Write, Sync) are submitted to the device queue within the syscall; NetSend and NetRecv are enqueued as deferred items to the flow CPU's kworker per 52, which performs the device submission. A per-entry failure at either hop produces an error CQE for that entry before the syscall returns or at the deferred hop's completion; the CQE count always equals the consumed count (invariant 6).
 
 Completion path (in the kworker, never in the ISR; R1-R1-5): the ISR dequeues the completion (acquire load on the device index) and enqueues deferred work; the kworker driver routine reads completions, builds CQEs, and for each request: device completion acknowledgement (acquire), IOMMU unmap of the request's IOVA range, IOTLB invalidation, then unpin (R1-R2-14). After the pins drop, the CQ tail is published with a release store and waiters are woken via the ring's event handle (60). The doorbell store is a release store after the descriptor is fully written (THPCS 13.4); on KS-B a barrier precedes every doorbell store (05).
 
@@ -81,7 +81,7 @@ Cost: submission O(n) in batch size, O(1) per entry; completion O(1) per entry p
 7. The sibling-unmap race has a defined outcome: pins own the frame for the device's benefit and the device owns the content until the acknowledgement; the frame is released only after the pin drops, whatever the mapping state (enforcement: audit; stated as the defined behavior, R1-R3-5).
 
 **Integration Points**
-Depends on: 10 (frames), 15 (pin, unpin, direct map), 25 (ring ownership, rights), 40 (MSI-X, deferred work), 60 (event handles, waits), 05 (fences, per-profile doorbell ordering).
+Depends on: 10 (frames), 15 (pin, unpin, direct map), 25 (ring ownership, rights), 30 (the fault-safe accessors), 40 (MSI-X, deferred work), 60 (event handles, waits), 05 (fences, per-profile doorbell ordering).
 Depended on by: 52 (net ops ride the same rings), 55 (page cache fill and writeback), 30 (entry).
 Signatures at the boundary:
 ```text

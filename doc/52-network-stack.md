@@ -57,7 +57,7 @@ Send path (R4-R1-4): the submitting io_submit validates and pins the user pages 
 
 Retransmission timers ride the flow CPU's timer heap; on `KErr::Busy` (heap full), the flow CPU falls back to a bounded periodic retransmission scan once per RTT estimate, which degrades timing but preserves reliability (declared degradation, R1-R3-16).
 
-IPv4 reassembly design (R4-R4-2): a global partial-datagram table with at most 64 concurrent entries; an expiry timer on the 40 timer heap (30 s) after which incomplete entries drop and count; frames are charged to the destination socket's owning process once the flow is resolvable and to a declared kernel account before that; per-entry overflow (64 KiB) and table-cap overflow both drop and count.
+IPv4 reassembly design (R4-R4-2, R5-R4-2, R5-R5-4): each partial datagram is keyed to the first fragment's RSS queue CPU; non-first fragments are handed to that CPU's kworker as deferred work, so one CPU owns each entry and the expiry timer is armed and cancelled locally (40's local-only rule). The expiry callback drops by TimerId and treats absence as already completed (idempotent). The table cap is 64 concurrent datagrams, the datagram cap 64 KiB, the expiry 30 s; per-entry and table-cap overflow drop and count. Any overlapping fragment is rejected and counted (reject-and-count; R5-R5-7). Frames are charged to the destination socket's owning process once the flow is resolvable, and to the kernel reassembly charge bucket declared in 25 (bounded by the caps, at most 4 MiB, counted against the kernel reserve) before that. The lock class is the page-cache class (a shared volume-independent table would take the per-CPU partition instead).
 
 Cost: parse O(1) per header with the chain bound; flow lookup O(1) hash; send path O(1) per segment plus the copy. Space: O(rx cap + tx queue) per socket.
 
@@ -69,8 +69,8 @@ Cost: parse O(1) per header with the chain bound; flow lookup O(1) hash; send pa
 5. TCP state transitions are driven only on the flow CPU for a given socket; no two CPUs process one socket concurrently (enforcement: Audit: checked by the Tether source audit; R4-R5-5).
 
 **Integration Points**
-Depends on: 10 (receive frames), 40 (flow timers, deferred work), 50 (rings, completions, pinning, header scratch domain), 60 (socket readable events, waits), 05 (doorbell ordering, fences).
-Depended on by: 30 (socket ops), 65 (the time service supplies bounded step-monotonic adjustments to 40).
+Depends on: 10 (receive frames), 25 (socket handles and queue charges), 30 (the fault-safe accessors), 40 (flow timers, deferred work), 50 (rings, completions, pinning, header scratch domain), 60 (socket readable events, waits), 05 (doorbell ordering, fences).
+Depended on by: 30 (socket ops), 65 (the network service). The time service supplies bounded step-monotonic adjustments to 40.
 Signatures at the boundary:
 ```text
 fn socket_create(proto: Proto, local: EndPoint) -> Result<Handle, KErr>
@@ -79,4 +79,4 @@ fn socket_stats(h: Handle) -> SockStats        // drops, bytes, rtt, cw
 ```
 
 **Known Limitations**
-Wired Ethernet only in R1; the supported NIC list requires MSI-X, multiple queues, and checksum offload per the matrix. No fragmentation beyond the IPv4 minimum; IPv6 fragments are dropped and counted. `recv` performs one copy; grant-mapped zero-copy receive is deferred. No forwarding, no VLAN, no ECN in R1. Loopback is a virtual device on the same submission path.
+Wired Ethernet only in R1; the supported NIC list requires MSI-X, multiple queues, and checksum offload per the matrix. IPv4 reassembly operates within the declared caps (64 concurrent datagrams, 64 KiB per datagram, 30 s expiry; R5-R5-3); IPv6 fragments are dropped and counted. `recv` performs one copy; grant-mapped zero-copy receive is deferred. No forwarding, no VLAN, no ECN in R1. Loopback is a virtual device on the same submission path.

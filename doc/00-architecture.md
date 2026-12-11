@@ -32,6 +32,8 @@ Shared identifier and boundary types (single owner per type; all other documents
 
 ```text
 CpuId    = u8     // 0..63, R1 maximum 64 CPUs (owner: this document)
+Bitmap   = u64    // bit per CPU, 0..63 (owner: 05; AtomicBitmap in 15 is the
+                  // atomically updated form; R5-R3-3)
 FrameId  = u64    // physical frame number (owner: this document)
 TaskId   = u64    // monotonic, never reused within a boot (owner: this document)
 Handle   = u64    // bits 0..15 index (0..4095), bits 16..63 gen (u48, monotonic

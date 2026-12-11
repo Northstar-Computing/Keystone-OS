@@ -35,7 +35,7 @@ Threat model (THPCS 34.2, with assets, objectives, entry points, and trust bound
 - Assets: process isolation, kernel integrity, secrets, availability of the console path.
 - Security objectives: unsigned code never executes; one process cannot read or write another process's memory; no process can consume unaccounted kernel memory; the console path stays available (R2-R4-5).
 - Attacker capabilities: unprivileged user code, network input, file contents. Out of scope: physical access, firmware compromise above the Secure Boot chain, proximity side channels.
-- Entry points (the complete list): syscalls (30), page faults (15), the ABI pages (30), submission ring entries (50), network frames (52), on-disk metadata (55), the KEF image parser (25), ACPI table parsing (70), boot config (70), grant operations (60) (R2-R4-15).
+- Entry points (the complete list): syscalls (30), page faults (15), the ABI pages (30), submission ring entries (50), network frames (52), on-disk metadata (55), the KEF image parser (25), ACPI table parsing (70), boot config (70), grant operations (60), and the user-code exception vectors #DE, #BP, #OF, #AC, and #DB (40; R5-R3-1).
 - Trust boundaries: user to kernel at the entry points above; device to kernel at the DmaDomain edge (50); disk to kernel at the mount validation edge (55).
 - R1 is single-operator, multi-process (01): a second local user is not in the R1 threat model; accounts and inter-user protection are deferred to R2 and recorded in 01.
 
@@ -83,7 +83,7 @@ Privileged operation register (THPCS 35.1; reviewer is the round record that cov
 | 12 | io_ring_create double mapping | 50 | ring0 | pages pinned; alias registered | R4 round 1 |
 | 13 | ring index private copies | 50 | ring0 | ring owned by caller | R4 round 1 |
 | 14 | image verify (Ed25519) | 25, 70 | ring0 | full read before verify | R4 round 1 |
-| 15 | grant create, map, revoke | 60 | ring0 | granter owns frames; grant lock held | R4 round 1 |
+| 15 | grant create, map, revoke | 60 | ring0 | create: granter owns frames; map: epoch validated before any publish, AS then grant, dead releases both; revoke: epoch advanced and mappings iterated under the grant lock, unmap and reference drop lockless (R5-R4-5) | R4 round 1 |
 | 16 | mprotect permission change | 15, 30 | ring0 | max_perm check; shootdown after | R4 round 1 |
 | 17 | unmap with shootdown | 15, 30 | ring0 | range valid; ack before return | R4 round 1 |
 | 18 | KASLR bias application | 70 (ksboot) | loader | position-independent image verified | R3 round 1 |
@@ -100,6 +100,16 @@ Privileged operation register (THPCS 35.1; reviewer is the round record that cov
 | 29 | hlt (idle path) | 20 | ring0 | idle task defined; the waiter-count rule of 20 applies: hlt is permitted with the SAFE_POINT_INTERVAL timer armed when waiters are present (R3-R1-11) | R1 round 3 |
 | 30 | port I/O class (PS/2 at 0x60 and 0x64, serial ports) | 40 via 05 | ring0 | platform device owned; byte-wide accesses per the controller contract (R4-R4-4) | R3 round 4 |
 | 31 | IA32_TSC_AUX programming | 05, 70 | ring0 | bring-up; RDTSCP mandatory (01) (R4-R4-4) | R3 round 4 |
+
+Unsafe operation register (THPCS 18.1, Appendix L format; R5-R4-3). Security review status for the 01 release mapping is produced by the 80 register tables, now both of them:
+
+| # | Operation | Module | Category | Reason safe Tether is insufficient | Preconditions | Reviewer |
+|---|---|---|---|---|---|---|
+| U1 | ABI data alias (one frame set, two mappings) | 30 | aliasing | the kernel must publish time data readable in user mode without a copy per access | pages pinned for the ring lifetime; both mappings RW never X; no safe borrow spans both aliases | R3 round 2 |
+| U2 | direct map of all physical memory | 15 (ksboot builds, 15 maintains) | aliasing | the kernel must address any frame it owns without per-frame mappings | RW, NX, kernel-only; no user PTE points into it; never executable | R2 round 1 |
+| U3 | Handoff framebuffer Device region at spawn | 25 | device mapping | the console service renders without kernel mediation per frame | write-combining, NX, excluded from user ASLR, revocable at AS teardown; the range is never allocatable | R4 round 2 |
+| U4 | FixupTbl (accessor fixup table) | 15, installed by 30 | fault recovery | the fault-safe accessors need a #PF recovery path inside kernel text | only accessor-bracketed copies covered; entries are kernel text ranges with recovery points; consulted before #PF routing | R5 round 1 |
+| U5 | io_ring double mapping | 50 | aliasing | user and kernel must share ring memory without a copy per operation | pages pinned for the ring lifetime; both mappings RW never X; no safe borrow spans both aliases | R4 round 1 |
 
 Exception records (THPCS 52.3, all eight fields each). RDRAND is mandatory (01) so the ksboot reduced-entropy case is dead and carries no record (R2-R4-6):
 

@@ -31,10 +31,10 @@ The x86-64 kernel ABI: System V argument registers (rdi, rsi, rdx, r10, r8, r9),
 
 **Algorithm**
 Entry contract (normative):
-1. The `syscall` instruction transfers to the LSTAR stub. The stub performs swapgs first, loads the per-CPU kernel stack pointer from the GS base (the instruction itself does not switch stacks), aligns RSP to 16 bytes, publishes per-CPU current-task state, and enables interrupts at a declared instruction boundary (the sti point is after the per-CPU publication; FMASK clears IF, DF, and AC on entry).
+1. The `syscall` instruction transfers to the LSTAR stub. The stub performs swapgs first, loads PerCpu.cur_kstack, the current task's kernel stack top (R4-R3-7), from the GS base (the instruction itself does not switch stacks), aligns RSP to 16 bytes, publishes per-CPU current-task state, and enables interrupts at a declared instruction boundary (the sti point is after the per-CPU publication; FMASK clears IF, DF, and AC on entry).
 2. Bounds-check the syscall number; unknown returns KErr::Invalid with no other effect. More than six arguments: read from the saved user RSP through the fault-safe accessor, or reject with KErr::Invalid for handlers that do not declare the extension.
-3. Validate user memory with the fault-safe accessors: SMAP is active, so the kernel brackets every accessor with STAC and CLAC within the bounds of the single access; no user pointer is retained past syscall return (THPCS 7.5); no validation result survives a park or an accessor call. A park can be long; the address space can change under the task through grant revocation and sibling unmap while it is parked, so all user pointers are revalidated after any park.
-4. Invoke the handler. Handlers declare effects and context per THPCS 6; blocking handlers park at a cancellation safe point (20) and revalidate on wake. The sys_grant_ops handler contract: grant_create takes an address-space range in the caller's AS; the kernel (60) walks the caller's page tables, requires every covered page mapped with the required perm, and retains per frame (R2-R2-3).
+3. Validate user memory with the fault-safe accessors, the published boundary signatures below: SMAP is active, so the kernel brackets every accessor with STAC and CLAC within the bounds of the single access; no user pointer is retained past syscall return (THPCS 7.5); no validation result survives a park or an accessor call. A park can be long; the address space can change under the task through grant revocation and sibling unmap while it is parked, so all user pointers are revalidated after any park. All user-memory copies in 50, 52, 55, and 60 route through these accessors; only accessor-bracketed copies are covered by the 15 FixupTbl (R5-R3-4).
+4. Invoke the handler. Handlers declare effects and context per THPCS 6; blocking handlers park at a cancellation safe point (20) and revalidate on wake. The sys_grant_ops handler contract: grant_create takes an address-space range in the caller's AS; the kernel (60) validates the range against the caller's region records under the AS lock (not raw PTEs), requires every covered page to lie in a user-kind region with the required perm, and retains per frame (R2-R2-3, R4-R4-3).
 5. Exit contract (R2-R3-1): restore the saved user RSP, perform the last per-CPU access, then swapgs, then the sysret sequence: restore RCX and R11 from the saved user state, check the restored RIP for canonicality, execute sysret. Unwinding across the boundary is prohibited: a panic in a handler is a kernel panic (no-unwind policy).
 6. The NMI window needs no tolerance mechanism: the 05 NMI path is GS-free end to end, so the interrupted GS state is preserved by construction (R3-R3-3). User-mode GS is unspecified in R1: there is no user GS API; the kernel preserves the task's user GS base in TaskCtx (05).
 
@@ -62,6 +62,11 @@ Signatures at the boundary (stable, additive versioned):
 sys_process_spawn, sys_handle_ops, sys_map, sys_unmap, sys_mprotect,
 sys_io_submit, sys_io_wait, sys_socket_ops, sys_wait_ops, sys_clock_ops,
 sys_getrandom, sys_task_ops, sys_grant_ops
+
+fn copy_in<T>(src: UserPtr, len: usize, dst: &mut T) -> Result<(), KErr>
+fn copy_out<T>(src: &T, len: usize, dst: UserPtr) -> Result<(), KErr>
+// the fault-safe accessors: the owning signatures for every user-memory
+// copy in the system (R5-R3-4); a fault during a copy returns KErr::Fault
 ```
 
 **Known Limitations**

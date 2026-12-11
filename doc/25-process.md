@@ -19,9 +19,11 @@ HandleEntry  = struct {
 KernelObj    = enum {
     Task(TaskId), Process(ProcessId), IoRing(RingId), Event(EventId),
     Volume(VolId), Socket(SockId), MemGrant(GrantId),
-    PlatformDev(HandoffId),       // kernel-owned platform devices: the serial console
-                                  // and the PS/2 key-event queue (40); read right only
-                                  // (R4-R2-9)
+    PlatformDev(HandoffId),       // kernel-owned platform devices (40); rights are
+                                  // per device class: the serial console handle carries
+                                  // write (console out), the PS/2 key-event queue
+                                  // handle carries read (console in) (R4-R2-9,
+                                  // R5-R2-9, R5-R5-6)
 }
 HandleTable  = struct {
     slots:    Vec<HandleEntry>,    // capacity 4096
@@ -30,6 +32,8 @@ HandleTable  = struct {
 }
 Process      = struct {
     id:        ProcessId,
+    created:   u64,               // monotonic ns at spawn; the OOM lifetime tie-break
+                                  // input, recorded and audited (R5-R5-11)
     as:        AddressSpace,
     tasks:     List<TaskId>,
     table:     HandleTable,
@@ -42,6 +46,9 @@ Process      = struct {
                                   // frames it faulted, and kernel buffers held on its
                                   // behalf (52's socket queues); 55's per-file map is a
                                   // derived diagnostic (R2-R4-8)
+KernelReassembly: AtomicI64,       // the kernel reassembly charge bucket, bounded by the
+                                  // 52 caps (at most 4 MiB), counted against the kernel
+                                  // reserve (R5-R5-4)
     image:     ImageId,
 }
 ImageSource  = trait {            // breaks the 25-to-55 call edge; 30 supplies fs_read
@@ -80,7 +87,7 @@ Ordering claims in this document follow the 05 per-profile rule.
 **Algorithm**
 `process_spawn(img: &dyn ImageSource, path, args, grants, quota)`:
 1. Read and fully validate the KEF image through ImageSource: signature over the manifest, per-Bytes-section digests, permission sanity (at most one x section; entry refers to it), alignment, and the pre-signature validation table (R3-R4-3): section count at most 64; per-section file_off and len bounded by the container length; vbase 4 KiB aligned, vbase plus len free of overflow, sections pairwise disjoint; ZeroFill sections carry no digest; the container is at most 64 MiB and the read buffer is charged to the spawning process's quota, with KErr::NoMem on breach. Any failure aborts before any mapping is created (transactionality; 92 row VP-25-1).
-2. Create Process, empty AS, handle table; remap the ABI pages at ABI_DATA_VA and ABI_CODE_VA (00) with their declared perms.
+2. Create Process, empty AS, handle table; remap the ABI pages at ABI_DATA_VA and ABI_CODE_VA (00) with their declared perms. For the console service, create the Handoff framebuffer Device region at a kernel-chosen vaddr outside the ASLR bias window, fixed per boot from the Handoff and recorded in the BootRecord (R5-R2-8).
 3. Copy every verified Bytes section into private anonymous frames charged to the process quota, map with the declared perms (validated at load: rx or rw, never wx; R3-R3-10); ZeroFill sections are mapped zero-filled; BSS needs no separate step (R2-R3-7). Each task also allocates a 16 KiB per-task kernel stack with a guard page below, quota-charged, recorded in TaskCtx as the kernel RSP and the first-run entry (R3-R3-1).
 4. Apply a randomized load bias (user ASLR): code, data, stack, and heap placed at randomized bases; the fixed ABI pages are excluded. The bias is drawn from the DRBG (40); if the DRBG is not yet seeded, spawn blocks until it is; a KErr::Busy draw (the DRBG quarantined past its reseed bound, 40) fails the spawn with that error, blocking reserved for the pre-first-seed case only (R4-R4-7).
 5. Create the initial task with the manifest entry; stack anonymous with a guard page below (THPCS 11.5).
@@ -109,8 +116,8 @@ Handle lookup O(1); spawn O(image size) for the copy; teardown O(slots + mapping
 7. Teardown completes without waiting on unbounded device behavior: the reset path bounds the wait (enforcement: audit; 50 owns the bound).
 
 **Integration Points**
-Depends on: 10 (frames, quotas, references), 15 (AS, mappings), 20 (task spawn, stop, safe points), 60 (handle transfer). ImageSource is defined here; 30 composes 55's fs_read at the spawn handler (composition point, R1-R5-1).
-Depended on by: 30 (spawn family), 50 (rings, in-flight teardown), 52 (socket handles and queue charges), 55 (volume handles), 60 (handles, transfer right), 65 (spawn, runtime).
+Depends on: 10 (frames, quotas, references), 15 (AS, mappings), 20 (task spawn, stop, safe points), 30 (the fault-safe accessors). ImageSource is defined here; 30 composes 55's fs_read at the spawn handler (composition point, R1-R5-1).
+Depended on by: 30 (spawn family), 50 (rings, in-flight teardown), 52 (socket handles and queue charges), 55 (volume handles), 60 (handles, transfer right), 65 (spawn, runtime). Handle transfer and rights checks happen at the 30 composition point (00).
 Signatures at the boundary:
 ```text
 fn process_spawn(img: &dyn ImageSource, path: &Path, args: Args,

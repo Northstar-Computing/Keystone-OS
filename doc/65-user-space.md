@@ -36,8 +36,9 @@ Console      = struct {
     text:     [u16; 80*25],       // software text buffer blitted to the linear
                                   // framebuffer; no legacy VGA text mode dependency
     serial:   Handle,             // a PlatformDev object (25, 40): the serial console
-                                  // driver, read right; fallback when no framebuffer
-                                  // was handed off (R4-R2-9)
+                                  // driver, write right (console out; R5-R2-9,
+                                  // R5-R5-6); fallback when no framebuffer was
+                                  // handed off
     kbd:      Handle,             // a PlatformDev object (25, 40): the kernel's PS/2
                                   // driver exposes a bounded key-event queue through
                                   // this handle, read right (R3-R3-4, R4-R2-9);
@@ -89,7 +90,7 @@ Cost: service start O(image size) per 25; supervision O(1) per event; console bl
 6. The key event queue is bounded; overflow drops and counts, never blocks the ISR (enforcement: audit).
 
 **Integration Points**
-Depends on: 25 (spawn, images, quota), 30 (ABI and the runtime's wrappers), 40 (console input platform path, entropy for nothing here, time adjustments), 55 (config and log files), 60 (waits, events). Consumes Handoff data from 70 (framebuffer record; handoff-data class, 00).
+Depends on: 25 (spawn, images, quota), 30 (ABI and the runtime's wrappers), 40 (console input platform path, time adjustments), 52 (the network service), 55 (config and log files), 60 (waits, events). Consumes Handoff data from 70 (framebuffer record; handoff-data class, 00).
 Depended on by: 80 (audit events feed the log; 80 calls log_write here).
 Signatures at the boundary:
 ```text

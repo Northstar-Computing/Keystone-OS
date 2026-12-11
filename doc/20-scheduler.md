@@ -16,13 +16,21 @@ Task         = struct {
     ve:        i64,               // signed virtual eligibility time, ns; negative while
                                   // the task holds credit; carried unchanged across
                                   // sleeps; initialized to the target runqueue's vtime
-                                  // at first enqueue (zero initial lag); migration
-                                  // rebases it in signed arithmetic (R4-R1-7);
+                                  // at first enqueue (zero initial lag); rebased in
+                                  // signed arithmetic at every enqueue onto a
+                                  // different runqueue (R4-R1-7, R5-R1-2);
                                   // SetWeight does not change it (R2-R1-10)
+    ve_base:   u64,               // the vtime of the runqueue the task was last
+                                  // accounted on; recorded at every sleep dequeue
+                                  // and every migration; the rebase input (R5-R1-2)
+    wake_pending: AtomicBool,    // set by wake when the task is observed queued;
+                                  // the park sequence rechecks it after self-dequeue
+                                  // (R5-R1-3)
     slice:     u64,               // ns granted for the current turn, minimum SLICE_FLOOR
-    vd:        u64,               // recomputed at each enqueue: ve + slice * 1024 / weight
-                                  // (the 1024 constant matches the ve and vtime scaling;
-                                  // R2-R1-4)
+    vd:        i64,               // recomputed at each enqueue: ve + slice * 1024 / weight,
+                                  // signed like ve so a credited task never wraps
+                                  // (R2-R1-4, R5-R1-4); the tree and all comparisons
+                                  // use signed ordering
     cpu:       CpuId,
     as:        AddressSpace,
     ctx:       TaskCtx,           // callee-saved regs, XSAVE area, user GS base (05)
@@ -87,7 +95,7 @@ WakeFlags  = struct { preempt_if_outranks: bool }   // evaluated on the wake pat
 
 **Algorithm**
 Fair class policy (complete EEVDF):
-1. vtime advances at every interrupt return from the per-CPU accounting delta; eligibility: a task is eligible when ve <= rq.vtime under signed comparison; ve carried unchanged across sleeps (lag carry). On migration the pull rebases ve by the source and destination vtime difference (ve_new = ve_old - vtime_src + vtime_dst, in signed arithmetic; ve may go negative under credit; R3-R1-1, R4-R1-7).
+1. vtime advances at every interrupt return from the per-CPU accounting delta; eligibility: a task is eligible when ve <= rq.vtime under signed comparison; ve carried unchanged across sleeps (lag carry). ve is rebased in signed arithmetic at every enqueue onto a different runqueue, whether by pull migration or by wake placement: ve_new = ve_old - ve_base + vtime_dst (R3-R1-1, R4-R1-7, R5-R1-2); ve may go negative under credit.
 2. At each enqueue after service: vd = ve + slice * 1024 / weight. The pick selects the eligible task with minimum vd; when the local queue is non-empty and no node is eligible, pick the node with minimum ve and run it; while it is the only runnable task its ve and vtime advance at equal rates, so eligibility may not restore until another task arrives: the fallback rule, not eligibility restoration, is what guarantees progress (R3-R1-1, R4-R1-8).
 3. After service of s ns: ve += s * 1024 / weight.
 4. Maintenance cost: O(k log n) per vtime advance for k eligibility flips; O(log n) amortized per pick. The tree stores per-subtree minimum vd among eligible nodes and per-subtree minimum ve among ineligible nodes, so the maintenance pass descends to the flipping nodes without scanning (R3-R1-12).
@@ -117,7 +125,7 @@ Global lock order (THPCS 16.6), outermost first: domain (10) and page cache (55,
 
 Safe points, cancellation, quiescence (R2-R1-6):
 1. Safe points: syscall entry, syscall exit, interrupt return to user, park entry and exit, and explicit checks in long kernel loops; maximum interval SAFE_POINT_INTERVAL.
-2. Cancellation: cancel sets a flag; at the next safe point in kernel mode the operation unwinds with its documented rollback and the task terminates with a Cancelled outcome; in user mode the flag is delivered at interrupt return as a task-kill event. Park sequence (R4-R1-10): arm the timeout timer under the heap lock first, then take the rq lock and dequeue; a timer firing before the park completes observes an on_cpu or queued task, handled by the on_cpu deferral and the idempotent enqueue.
+2. Cancellation: cancel sets a flag; at the next safe point in kernel mode the operation unwinds with its documented rollback and the task terminates with a Cancelled outcome; in user mode the flag is delivered at interrupt return as a task-kill event. Park sequence (R4-R1-10): arm the timeout timer under the heap lock first, then take the rq lock and dequeue; a timer firing before the park completes observes an on_cpu or queued task, handled by the on_cpu deferral and the idempotent enqueue. Post-dequeue recheck (R5-R1-3): after dequeueing itself, the task rechecks wake_pending under the bucket or rq lock; if set (a wake observed it queued and deferred), the park aborts, the task re-enqueues itself, and the waiter protocol proceeds through its wake branch. wake-on-queued sets wake_pending rather than being a no-op.
 3. Quiescence: quiesce_gen (05) increments at every safe point and every schedule; NMI handlers read it, never increment it. quiescence_wait and cancel send ipi_resched to each target CPU; the delivery and return path is itself a safe point. The tickless entry condition checks a global waiter count that these paths raise before recording generations; a CPU entering tickless with waiters above zero declines tickless and arms a SAFE_POINT_INTERVAL timer.
 4. Preemption: the kernel is preemptible at safe points; preempt_count is nonzero while any spinlock is held.
 
@@ -139,7 +147,7 @@ Complexity: enqueue, dequeue, pick O(log n); pull attempt O(k) in candidates; sw
 
 **Integration Points**
 Depends on: 05 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 10 (kernel, worker, and idle stacks). Permitted cycle (00): 20 and 40 (40 owns the WorkBucket and registers its drain entry point; this component owns the kworker executor and calls the drain).
-Depended on by: 25 (spawn, cancel, teardown stop), 30 (parks at safe points), 40 (kworkers execute buckets), 50 (completion wakes), 52 (socket readable events), 60 (futex wakes).
+Depended on by: 25 (spawn, cancel, teardown stop), 30 (parks at safe points), 40 (kworkers execute buckets), 50 (completion wakes), 60 (futex wakes).
 Signatures at the boundary:
 ```text
 fn spawn(t: TaskConfig) -> Result<TaskId, KErr>

@@ -35,7 +35,8 @@ Gdt   = [SegmentDesc; 5]          // null, ring-0 code, ring-0 data, ring-3 code
                                   // in R1), ring-3 data (unused in R1)
 Tss   = struct {                   // one per CPU; holds IST2 (NMI, vector 2) and
                                   // IST3 (#DF, vector 8); external interrupt gates
-                                  // select no IST (R4-R3-2)
+                                  // select no IST (R4-R3-2); ist[0] (IST1) is
+                                  // unused in R1 and reserved (R5-R5-10)
     ist: [*u8; 3], rsp0: *u8,
 }
 MsrSet = struct {                  // programmed at bring-up; owner of the values
