@@ -1,0 +1,77 @@
+# Test and Qualification Infrastructure
+
+**Abstract**
+This document owns the test layers, the fuzz targets with their budgets, the conformance suites, the failure-path obligations, the build configuration matrix, the invariant enforcement classes, and the open measurement investigations. Inputs are the component designs. Outputs are the executed suites and the records used by the qualification gate.
+
+**Formal Definitions**
+```text
+FuzzTarget  = struct {
+    name:     String,
+    input:    String,             // declared input domain
+    budget:   String,             // CI budget per run
+    seeds:    String,             // seed and corpus policy (retained per THPCS 38.4)
+}
+
+BuildMode    = enum { Development, Correctness, Instrumented, Analysis, Measurement, Release }
+// THPCS 27.1: six distinct configurations; flags version-controlled, never
+// machine-local
+
+EnfClass     = enum {             // annotation per invariant in every document (R1-R5-20)
+    Panic,                        // runtime-checked panic
+    Error,                        // runtime-checked typed error
+    Construct,                    // construction-enforced; the verifying analysis is
+                                 // named per row in 92
+    Audit,                        // audit-only, checked by review or the pipeline
+}
+
+Investigation = struct {          // open measurements, recorded with a trigger
+    name:     String,
+    owner:    DocId,
+    trigger:  String,
+}
+```
+
+**Algorithm**
+Fuzzing runs per target with the declared budget; every failure retains the seed or minimized input, build configuration, tool version, and environment (THPCS 38.4); invariant checks run per generated input (memory safety, state consistency, error handling). Failure-path tests cover allocation failure, malformed inputs, and resource exhaustion on the paths below. Cost: O(inputs) per target within budget; space bounded by the corpus.
+
+**Invariants**
+1. Every parser and memory-management component in the table below has a fuzz target with a budget (enforcement: panic; the CI gate refuses without it, THPCS 38.5).
+2. Test ordering never hides failures; tests depend on no unrecorded machine-local state (enforcement: error; THPCS 37.6).
+3. Every confirmed defect adds a regression test or a recorded reason why not (enforcement: audit).
+4. Instrumented results are never substituted for production measurements (enforcement: audit; THPCS 39.2).
+
+Fuzz target table (R1-R4-13, R1-R5-9):
+
+| Target | Component | Input domain | CI budget | Seeds |
+|---|---|---|---|---|
+| kef-parser | 25 | mutated KEF containers: section table, digests, entry, alignment | 8 h per run | 200 corpus seeds, minimized inputs retained |
+| net-headers | 52 | raw frames and fragmented datagram sequences: in-order, out-of-order, overlapping with conflicting data, duplicate, and length-conflicting fragments, checked against the reassembly invariants (R5-R5-7); valid, truncated, oversized, adversarial per the validation table | 8 h | 200 seeds |
+| ksfs-meta | 55 | mutated superblocks, inode blocks, extent trees | 8 h | 150 seeds |
+| acpi-config | 70 | mutated MADT, SRAT, FADT, DMAR, HPET tables and boot config fields | 4 h | 100 seeds |
+| frame-alloc | 10 | random alloc/free/retain/drop sequences against the invariants | 4 h | property-driven, seeds per op sequence |
+| vm-fault | 15 | random fault, COW, unmap, mprotect interleavings on 2 CPUs, including fault-versus-unmap, fault-versus-revoke, and fault-versus-remap races (VP-15-2 extension; R4-R2-6) plus the concurrent same-page page-cache fill (55; R4-R2-4) | 4 h | property-driven |
+| sqe-batch | 50 | mutated SQE batches and ring-index sequences against the validation rules (R2-R5-8) | 8 h | 200 seeds |
+| grant-ops | 60 | randomized grant create, map, revoke sequences with racing map and revoke on two CPUs (R2-R5-8) | 4 h | property-driven |
+
+Failure-path obligations (THPCS 37.3): allocation failure on 10 and 15 paths; ring and bucket exhaustion on 50 and 40 paths; quota exhaustion on 25; mount rejection on 55; timer heap overflow (KErr::Busy fallback) on 52; cancellation of a parked syscall and of a task mid-teardown (20, 25, 30; R3-R5-5); device-failure injection driving the 50 reset path; a memory-pressure harness driving the 80 stages with the kill-entry threshold, victim selection, and dampening counters checked; torn-root and stale-generation images for 55 mount recovery plus a crash-consistency test interrupting between the data-durability point and the root flip; the RDRAND health-test failure path (40; R3-R4-6); LogRing wrap behavior on a read-only volume (65); IPv4 reassembly per-entry and table-cap overflow with the expiry timer and the cross-queue fragment case (52; R4-R4-2, R5-R4-2); the overlapping-fragment reject-and-count case (52; R5-R5-7); concurrent same-page page-cache fill with the checked insert (55; R4-R2-4).
+
+Conformance suites: syscall ABI suite (every entry and the KErr table), KS-FS operation suite, TCP/UDP loopback suite, boot phase suite (70 timestamps and refusal paths), log chain suite (65), scheduler suite (EEVDF eligibility, the RT throttle window under a phase-swept RT saturation case verifying the prorated denial threshold (R4-R1-3), the slice guarantee, quiescence within the 10 ms bound; R2-R5-8), ipc suite (futex wake semantics, grant lifecycle including revoke-while-mapped, pipe blocking and timeout; R2-R5-8).
+
+Build configuration matrix (27.1): the six modes above; each pins the Tether compiler and LLVM revisions (92 register), emits the build manifest, and differs only in recorded flags.
+
+Invariant enforcement classes: every document's Invariants section carries its class annotation; Construct rows name the verifying analysis row in 92 (the mapping table is maintained in 92, R2-R4-7, R2-R5-6).
+
+Open investigations:
+| Name | Owner | Trigger |
+|---|---|---|
+| INV-FS-1 FrameMeta false sharing (THPCS 12.2) | 10 | first hardware qualification on KS-A |
+| INV-FS-2 huge-page TLB justification (row PC-15-3) | 15 | same |
+| INV-FS-3 DRBG constant-time evidence (80 item 8) | 80 | before the R1 milestone closes |
+
+**Integration Points**
+Depends on: all component documents (invariants and paths), 90 (qualification gate), 92 (verification rows for Construct classes), 01 (release mapping).
+Depended on by: the qualification gate, the release evidence (01 table).
+Signatures at the boundary: none (infrastructure document; the suites are the boundary).
+
+**Known Limitations**
+The CI farm is deferred to implementation (01); budgets above are the design values the farm will enforce. The conformance suites exist as obligations; their code is part of R1 implementation. Instrumented builds depend on toolchain support in the Tether compiler (92 register); absence is recorded there.
