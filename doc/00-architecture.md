@@ -19,7 +19,7 @@ cross-cutting  : scope (01), boot (70), security policy (80), and the registers:
                  performance (90), test (91), verification (92), review (95)
 ```
 
-The L0 primitives are the signatures 05 actually declares; L1 and L2 documents reference them by name only: `tlb_invalidate_local`, `as_switch`, `fence_release`, `fence_acquire`, `ipi_resched`, `ipi_shootdown`, `context_switch_core`, `percpu`, `timer_reprogram`. The syscall and interrupt trampolines are defined normatively in 30 and 40; 05 owns the per-CPU state, the descriptor tables, the MSRs, and the IST assignments. Ordering claims in L1 and L2 documents name their target profile and follow the 05 per-profile rule; the documentation pipeline checks the profile tag on every ordering claim (R2-R3-12).
+The L0 primitives are the signatures 05 actually declares; L1 and L2 documents reference them by name only: `tlb_invalidate_local`, `as_switch`, `fence_release`, `fence_acquire`, `ipi_resched`, `ipi_shootdown`, `context_switch_core`, `percpu`, `timer_reprogram`, `pio`. The syscall and interrupt trampolines are defined normatively in 30 and 40; 05 owns the per-CPU state, the descriptor tables, the MSRs, and the IST assignments. Ordering claims in L1 and L2 documents name their target profile and follow the 05 per-profile rule; the documentation pipeline checks the profile tag on every ordering claim (R2-R3-12).
 
 Edge classes (R2-R5-1):
 1. Call edges: a component document may call components in lower layers or laterally in the same layer, never upward and never into cross-cutting documents (policy is referenced, not called). Cross-cutting documents may call components.
@@ -48,6 +48,8 @@ EventId  = u64    // monotonic (owner: 60)
 RingId   = u64    // monotonic (owner: 50)
 SockId   = u64    // monotonic (owner: 52)
 VolId    = u64    // monotonic (owner: 55)
+HandoffId = u64   // monotonic per boot, indexing Handoff records consumed at
+                  // spawn and init (owner: 70; the Handoff struct is defined there)
 TaskConfig / TaskParam / WakeFlags  // (owner: 20)
 KErr     = enum { Fault, Invalid, Busy, NoMem, NoEnt, Perm, TimeOut, Again, ... } // frozen at R1
 ABI_DATA_VA  = 0x0000_5000_0000_0000   // fixed vaddr, user R, kernel RW alias (owner: here)

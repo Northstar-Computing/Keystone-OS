@@ -11,17 +11,17 @@ TargetMatrix row (THPCS Appendix K format; Unknown stays Unknown, never guessed)
 
 | Target | CPU | Microarch | ABI | ISA baseline | Extensions | Memory | Status |
 |---|---|---|---|---|---|---|---|
-| KS-A | Unknown | Unknown | SysV-like, Tether | x86-64-v3 | PCID, INVPCID (mandatory above v3) | DDR, 2 GiB floor | Pending |
+| KS-A | Unknown | Unknown | SysV-like, Tether | x86-64-v3 | PCID, INVPCID, XSAVE/XSAVEOPT, TSC-deadline, RDTSCP (mandatory above v3) | DDR, 2 GiB floor | Pending |
 | KS-B | Unknown | Unknown | AAPCS64, Tether | AArch64 v8.4 | LSE, SVE (runtime dispatch) | DDR, 2 GiB floor | Deferred |
 
-The floor is x86-64-v3 (which contains the v2 subset, including SSE4.2 for crc32c) plus INVPCID, PCID, x2APIC, and invariant TSC (R2-R3-8).
+The floor is x86-64-v3 (which contains the v2 subset, including SSE4.2 for crc32c) plus INVPCID, PCID, x2APIC, invariant TSC, XSAVE and XSAVEOPT, TSC-deadline timer mode, and RDTSCP (R2-R3-8, R4-R5-6).
 
 Mandatory hardware feature table (boot refuses with a declared message on any absent row; the check is an explicit step in 70's Early phase). The tables in this document are annexes to the sections that use them (R2-R5-10):
 
 | Feature | Check | Refusal message |
 |---|---|---|
 | x86-64-v3 baseline | leaf 7 EBX bits 3 (BMI1), 5 (AVX2), 8 (BMI2); leaf 1 ECX bits 0 (SSE3), 9 (SSSE3), 12 (FMA), 13 (CMPXCHG16B), 19 (SSE4.1), 20 (SSE4.2), 22 (MOVBE), 23 (POPCNT), 29 (F16C); leaf 0x80000001 ECX bits 0 (LAHF/SAHF), 5 (LZCNT) | "cpu: x86-64-v3 required" |
-| XSAVE, XSAVEOPT | leaf 1 ECX bits 26, 53 | "cpu: XSAVE/XSAVEOPT required" |
+| XSAVE, XSAVEOPT, AVX | leaf 1 ECX bit 26 (XSAVE), bit 28 (AVX; implied by AVX2, FMA, and F16C per the SDM dependency rules, listed explicitly, R4-R3-6); leaf 0xD sub-leaf 1 EAX bit 0 (XSAVEOPT; R4-R5-1) | "cpu: XSAVE/XSAVEOPT required" |
 | TSC-deadline timer mode | leaf 1 ECX bit 24; MSR 0x6E0 programmed at bring-up | "timer: TSC-deadline required" |
 | RDTSCP | leaf 0x80000001 EDX bit 27; IA32_TSC_AUX programmed to CpuId at bring-up | "cpu: RDTSCP required" |
 | SMEP, SMAP | CR4 bits | "cpu: SMEP/SMAP required" |

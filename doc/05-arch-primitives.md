@@ -15,19 +15,27 @@ PerCpu = struct {
                                   // and syscalls enter on the current task's stack
                                   // (R3-R3-1). There is no per-CPU trampoline stack and
                                   // no IST for #PF.
-    ist_stack: *u8,               // interrupt fast-path stack, 8 KiB (IST1), guard page
+    int_stack: *u8,               // per-CPU interrupt stack, 8 KiB, guard page below;
+                                  // external IDT gates carry no IST selector: the stub
+                                  // performs the software depth-test switch (R4-R3-2)
     nmi_stack: *u8,               // NMI stack, 4 KiB (IST2), guard page
     df_stack:  *u8,               // double-fault stack, 4 KiB (IST3), guard page
     quiesce_gen: AtomicU64,       // incremented at every safe point and schedule (20);
                                   // read by 10's accounting and by revocation waiters;
                                   // NMI handlers read it, never increment it
-    pending:   AtomicU32,         // bit 0: dwork_pending (set by 40's ISR, consumed at
-                                  // every interrupt return, 20); bit 1: need_resched
+    pending:   AtomicU32,         // bit 0: dwork_pending (set by 40's ISR; consumed at an
+                                  // interrupt return only when the interrupted context is
+                                  // task context with preempt_count zero; never consumed
+                                  // from a nested ISR; deferred to the next safe point
+                                  // while preempt_count is nonzero, 20; R4-R1-1);
+                                  // bit 1: need_resched
 }
 
 Gdt   = [SegmentDesc; 5]          // null, ring-0 code, ring-0 data, ring-3 code (unused
                                   // in R1), ring-3 data (unused in R1)
-Tss   = struct {                   // one per CPU; holds IST1 to IST3
+Tss   = struct {                   // one per CPU; holds IST2 (NMI, vector 2) and
+                                  // IST3 (#DF, vector 8); external interrupt gates
+                                  // select no IST (R4-R3-2)
     ist: [*u8; 3], rsp0: *u8,
 }
 MsrSet = struct {                  // programmed at bring-up; owner of the values

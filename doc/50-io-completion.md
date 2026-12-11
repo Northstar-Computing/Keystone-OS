@@ -73,8 +73,8 @@ Cost: submission O(n) in batch size, O(1) per entry; completion O(1) per entry p
 
 **Invariants**
 1. Kernel-held ring index copies are authoritative; a user-published index that violates monotonicity or capacity returns KErr::Invalid with a logged counter (enforcement: error; verified in 92 row VP-50-1).
-2. A slot is reused only after the consumer published its head with a release store (enforcement: construction-enforced).
-3. A descriptor is never reused while the device may own it; the completion acknowledgement is the ownership transfer back to the CPU (enforcement: construction-enforced; THPCS 14.5).
+2. A slot is reused only after the consumer published its head with a release store (enforcement: Construct, verified by 92 row VP-50-2; R4-R5-5).
+3. A descriptor is never reused while the device may own it; the completion acknowledgement is the ownership transfer back to the CPU (enforcement: Construct, verified by 92 row VP-50-2; THPCS 14.5; R4-R5-5).
 4. A pinned frame holds its refc and its IOVA mapping for the entire duration the device can address it; the teardown order is acknowledgement, unmap, IOTLB invalidate, unpin (enforcement: audit; the order is the check).
 5. Ring pages are RW, never X; the double mapping is registered (enforcement: panic).
 6. A failed io_submit before the head advance leaves all rings, pins, and arena state unchanged; after the head advance, every consumed entry receives exactly one CQE (enforcement: error).

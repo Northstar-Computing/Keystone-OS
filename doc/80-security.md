@@ -15,9 +15,12 @@ DelegatedKey = struct {
     key:      Ed25519,
     expires:  u64,               // checked at verify time (R2-R4-1)
     usage:    enum { Kernel, Init, Driver, UserImage },
-}                             // only the embedded root or a Kernel-scoped key signs
-                              // KIF and init; scoping enforced at verify time in
-                              // ksboot and the 25 loader (R2-R4-1)
+}                             // class mapping (R4-R4-6): the embedded root or
+                              // Kernel-scoped keys sign KIF; the root or Init-scoped
+                              // keys sign the init image; UserImage-scoped keys sign
+                              // user images; Driver is reserved for R2; scoping is
+                              // enforced at verify time in ksboot and the 25 loader
+                              // (R2-R4-1)
 // revoked: compiled-in revocation list, updated on rebuild
 
 EntropyPool  = struct {
@@ -95,6 +98,8 @@ Privileged operation register (THPCS 35.1; reviewer is the round record that cov
 | 27 | XCR0 programming (XSETBV) | 05, 70 | ring0 | XSAVE area sized at bring-up | R3 round 2 |
 | 28 | PCIe config-space and BAR access | 50, 70 | ring0 | controller owned; domain attached | R3 round 2 |
 | 29 | hlt (idle path) | 20 | ring0 | idle task defined; the waiter-count rule of 20 applies: hlt is permitted with the SAFE_POINT_INTERVAL timer armed when waiters are present (R3-R1-11) | R1 round 3 |
+| 30 | port I/O class (PS/2 at 0x60 and 0x64, serial ports) | 40 via 05 | ring0 | platform device owned; byte-wide accesses per the controller contract (R4-R4-4) | R3 round 4 |
+| 31 | IA32_TSC_AUX programming | 05, 70 | ring0 | bring-up; RDTSCP mandatory (01) (R4-R4-4) | R3 round 4 |
 
 Exception records (THPCS 52.3, all eight fields each). RDRAND is mandatory (01) so the ksboot reduced-entropy case is dead and carries no record (R2-R4-6):
 
@@ -117,9 +122,9 @@ Algorithm complexity: not applicable (policy document; the checks above are the 
 1. No mapping is both writable and executable, checked at every mapping path: mmap, mprotect, image load, grant_map (enforcement: error KErr::Perm; restated by 15 invariant 2).
 2. No unsigned image is ever mapped executable; verification precedes mapping; image sections are private copies (enforcement: audit; 25 invariant 4).
 3. Entropy is never served before the DRBG is seeded (enforcement: error KErr::Again).
-4. A revoked grant cannot be re-mapped; the epoch check rejects stale grants (enforcement: construction-enforced; 60).
+4. A revoked grant cannot be re-mapped; the epoch check rejects stale grants (enforcement: Construct, verified by 92 row VP-60-2; 60; R4-R5-5).
 5. Every privileged operation appears in the register above with reviewer and preconditions (enforcement: audit; the table is the artifact).
-6. The OOM kill target is computed only from recorded counters (charged and quota), never from unrecorded heuristics (enforcement: audit).
+6. The OOM kill target is computed only from recorded inputs (the charged and quota counters, the declared protected set, and process lifetime), never from unrecorded heuristics (R4-R4-9) (enforcement: audit).
 7. No exception is active without a record in the table above (enforcement: panic; the release gate refuses).
 
 **Integration Points**

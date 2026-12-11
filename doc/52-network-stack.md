@@ -47,24 +47,26 @@ Per-protocol validation table (R1-R4-19), checked in this order, each failure dr
 | IPv4 | version; IHL >= 5; IHL*4 <= total length; total length <= received and >= IHL*4; segment length = total length - IHL*4, computed only after the check | fixed |
 | IPv6 | version; payload length <= received; extension chain at most 8 headers, each length field bounded; segment length = payload length minus the extension-header chain bytes consumed, computed after the chain bound check (R3-R4-9) | chain <= 8 |
 | IPv6 fragments | dropped and counted (no reassembly in R1) | fixed |
-| IPv4 fragments | minimum reassembly only (IPv4 minimum, declared); overflow drops | 64 KiB |
+| IPv4 fragments | reassembly per the design below (R4-R4-2) | table cap 64 entries; datagram cap 64 KiB |
 | TCP | data offset >= 5, data offset*4 <= segment length (segment length as defined in the IPv4 row for IPv4-carried segments and in the IPv6 row for IPv6-carried segments; R3-R4-9) | fixed |
 | UDP | length field <= received and >= 8 | fixed |
 
 Header definitions per row: Ethernet header is the fixed 14 bytes; the full IPv4 header is IHL*4 bytes; the fixed IPv4 part is 20 bytes; the UDP header is 8 bytes (R2-R4-14).
 
-Send path: `io_submit` with NetSend pins user pages, builds segment headers in the per-CPU header scratch (registered in the NIC's DmaDomain at ring creation, 50), requests the marked offloads, and posts the pinned set with a release-store doorbell (a barrier precedes the doorbell on KS-B, 05). Completion drops the pins. Congestion control: CUBIC.
+Send path (R4-R1-4): the submitting io_submit validates and pins the user pages (pinning stays on the submitting CPU) and enqueues a NetSend deferred item to the flow CPU's kworker; the kworker builds the segment headers from the socket state on the flow CPU (in the per-CPU header scratch, registered in the NIC's DmaDomain at ring creation, 50), requests the marked offloads, and posts the pinned set with a release-store doorbell (a barrier precedes the doorbell on KS-B, 05); completion drops the pins. All socket state manipulation is flow-CPU only, satisfying invariant 5. Congestion control: CUBIC. PC-52-2 now includes the deferral hop (90).
 
 Retransmission timers ride the flow CPU's timer heap; on `KErr::Busy` (heap full), the flow CPU falls back to a bounded periodic retransmission scan once per RTT estimate, which degrades timing but preserves reliability (declared degradation, R1-R3-16).
+
+IPv4 reassembly design (R4-R4-2): a global partial-datagram table with at most 64 concurrent entries; an expiry timer on the 40 timer heap (30 s) after which incomplete entries drop and count; frames are charged to the destination socket's owning process once the flow is resolvable and to a declared kernel account before that; per-entry overflow (64 KiB) and table-cap overflow both drop and count.
 
 Cost: parse O(1) per header with the chain bound; flow lookup O(1) hash; send path O(1) per segment plus the copy. Space: O(rx cap + tx queue) per socket.
 
 **Invariants**
 1. A frame handed to the stack is delivered to a socket queue, forwarded (not in R1), or dropped with a counter; never leaked, never double-enqueued (enforcement: audit).
 2. Every header field access is preceded by a bounds check against the validated received length, per the table (enforcement: audit; the table is the check list).
-3. A pinned send frame stays pinned until the device completion acknowledgement; the pin list is per request tag (enforcement: construction-enforced; THPCS 14.2).
+3. A pinned send frame stays pinned until the device completion acknowledgement; the pin list is per request tag (enforcement: Audit: checked by the loop inventory at implementation; THPCS 14.2; R4-R5-5).
 4. Socket queues are bounded by quota; the stack never blocks interrupt or deferred context on a full queue; socket-queued frames are excluded from page-cache eviction until delivered or dropped with a counter (enforcement: audit; R2-R4-2).
-5. TCP state transitions are driven only on the flow CPU for a given socket; no two CPUs process one socket concurrently (enforcement: construction-enforced).
+5. TCP state transitions are driven only on the flow CPU for a given socket; no two CPUs process one socket concurrently (enforcement: Audit: checked by the Tether source audit; R4-R5-5).
 
 **Integration Points**
 Depends on: 10 (receive frames), 40 (flow timers, deferred work), 50 (rings, completions, pinning, header scratch domain), 60 (socket readable events, waits), 05 (doorbell ordering, fences).

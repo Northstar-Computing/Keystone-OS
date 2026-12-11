@@ -26,19 +26,21 @@ LogRing      = struct {           // pre-allocated at boot, 256 KiB
 }
 
 Console      = struct {
-    fb:       Handle,             // the kernel maps the Handoff framebuffer range into
-                                  // the console service's AS at spawn as a Device
-                                  // region (15): RW, NX, write-combining, excluded
-                                  // from user ASLR, listed in the init grant set,
-                                  // revocable at teardown (R3-R2-6, R3-R3-4)
+    fb:       VRange,             // the mapped VRange of the Handoff framebuffer Device
+                                  // region in this service's AS (15): RW, NX,
+                                  // write-combining, excluded from user ASLR, listed
+                                  // in the init grant set; revocation is the AS
+                                  // teardown path (R3-R2-6, R3-R3-4, R4-R2-9)
     font:     [u8; 4096],         // 8x16 font, 256 glyph slots; the ASCII 96 mapped,
                                   // the remainder reserved (R3-R5-7)
     text:     [u16; 80*25],       // software text buffer blitted to the linear
                                   // framebuffer; no legacy VGA text mode dependency
-    serial:   Handle,             // serial console driver owned by 40; fallback when
-                                  // no framebuffer was handed off
-    kbd:      Handle,             // the kernel's PS/2 driver (40) exposes a bounded
-                                  // key-event queue through this handle (R3-R3-4);
+    serial:   Handle,             // a PlatformDev object (25, 40): the serial console
+                                  // driver, read right; fallback when no framebuffer
+                                  // was handed off (R4-R2-9)
+    kbd:      Handle,             // a PlatformDev object (25, 40): the kernel's PS/2
+                                  // driver exposes a bounded key-event queue through
+                                  // this handle, read right (R3-R3-4, R4-R2-9);
                                   // the console service owns no device registers
 }
 

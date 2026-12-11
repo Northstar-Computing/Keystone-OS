@@ -32,6 +32,9 @@ Txn         = struct {
 }
 
 PageCache   = struct {
+    lock:     RawSpin,             // per-volume page-cache lock; inside domain in the 20
+                                  // order; the fill never holds it across allocation
+                                  // or device I/O (R4-R2-4)
     frames:   LruList,             // eviction policy below; clean frames first,
                                   // dirty after writeback
     charged:  BTreeMap<ProcessId, i64>,  // derived diagnostic only: the authoritative
@@ -48,7 +51,7 @@ Copy-on-write update path:
 2. Atomically publish: write the new root block, then flip `SuperBlock.root` and increment `gen` with a single aligned 8-byte release store. A reader sees either the old root with the old gen or the new root with the new gen; blocks of the other generation are ignored during recovery.
 3. Free the old blocks only after the flip is durable; the free list is itself COW.
 
-Page cache integration and ownership: the page cache holds its own reference for every cached frame; a mapping holds one additional reference at fault. Charge rules (R2-R2-8, R2-R4-8): the charge follows the faulting process and is recorded in 25's charged counter; reclaim (stage 1 or writeback) releases the charge, so quota recovers with the reclaim stages; fs_read fills are charged to the reading process; a frame still mapped after its charger exits becomes pool-owned. Write path: syscall writes copy into the page cache and mark dirty; a write fault on a shared mapping marks the frame dirty and re-installs the PTE writable (15; R2-R2-7); writeback batches 1 MiB per device queue.
+Page cache integration and ownership: the page cache holds its own reference for every cached frame; a mapping holds one additional reference at fault. For split huge blocks the cache entry carries the head FrameId and the caller passes the head to retain, drop_ref, and free (R4-R2-2). Charge rules (R2-R2-8, R2-R4-8): the charge follows the faulting process and is recorded in 25's charged counter; reclaim (stage 1 or writeback) releases the charge, so quota recovers with the reclaim stages; fs_read fills are charged to the reading process; a frame still mapped after its charger exits becomes pool-owned. Fill (R4-R2-4): look up under the cache lock, release, allocate and read, re-take, checked insert; if another filler inserted the page meanwhile, release the newly filled frame and use the cached one. Write path: syscall writes copy into the page cache and mark dirty; a write fault on a shared mapping marks the frame dirty and re-installs the PTE writable (15; R2-R2-7). Writeback is a transaction (R4-R2-5): a batch stages the covered data blocks as new allocations, writes them with FUA (or write-then-flush), and commits the root flip referencing them; at commit the frames' block mapping moves to the new blocks and the old blocks are freed after the flip (the free list is itself COW). fsync forces the file's pending writeback batch (data durable) and then the root flip, and returns only after both; writeback batches 1 MiB per device queue.
 
 Eviction policy (R1-R2-15): under memory pressure (80 stages), reclaim clean page-cache frames first (no I/O, immediate); then write back dirty frames within a bounded per-device budget; frames pinned for in-flight DMA are excluded until the device completes; only then does 80 proceed toward the kill stage.
 
@@ -62,8 +65,8 @@ Cost: extent lookup and insert O(log n); read hit O(1) copy; writeback O(batch).
 
 **Invariants**
 1. Every reachable block verifies its crc32c; a failing block is treated as absent, never as data (enforcement: error at recovery).
-2. The published root is always the root of a fully written, fully durable tree; the flip is a single aligned atomic store (enforcement: construction-enforced; THPCS 11.3 applied to storage).
-3. Data blocks are durable before the metadata root flip that references them (enforcement: audit; the FUA or flush completion is the check).
+2. The published root is always the root of a fully written, fully durable tree; the flip is a single aligned atomic store (enforcement: Audit: verified by the storage-ordering review at implementation; THPCS 11.3 applied to storage; R4-R5-5).
+3. Data blocks are durable before the metadata root flip that references them (enforcement: audit; the FUA or flush completion is the check). fsync forces data then flip and returns only after both (R4-R2-5).
 4. No live block is modified in place; the only in-place store is the superblock root field under rule 2 (enforcement: audit).
 5. Two overlapping extents for the same logical range of one inode never coexist (enforcement: error; verified in 92 row VP-55-1, CEP-SMT-01 OWNERSHIP).
 6. Mount validation rejects any structurally invalid block as absent (enforcement: error; the table in the Algorithm section is the check list).

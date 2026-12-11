@@ -20,10 +20,10 @@ FrameMeta   = struct {
     word:     AtomicU64,           // FrameWord
     order:    u8,                  // order of the block this frame heads, or 0
     domain:   DomainId,
-    head_of:  Option<FrameId>,     // set on sub-frames of an owned split block: the
-                                   // head frame owns the block; refc on the head counts
-                                   // live sub-mappings (R2-R2-11)
-}
+}                                   // there is no head_of field: the caller routes
+                                    // split-block operations through the head FrameId
+                                    // carried by 15's Region.head and 55's cache entry
+                                    // (R4-R2-2)
 
 BuddySpan  = struct {             // buddy-managed span: 4 MiB aligned, 2^k frames
     base:     FrameId,             // base % 1024 == 0
@@ -70,7 +70,7 @@ Transition table (all transitions are single CAS operations on FrameWord; R2-R2-
 `alloc(order, domain) -> Result<FrameId, KErr>`:
 1. If order is 0 and the magazine for the domain is non-empty, pop with preemption disabled; CAS the word from (Magazine, 0) to (Owned, 0); update live with an atomic increment. Cost O(1), no locks.
 2. If the magazine is empty, refill up to 32 frames under the domain lock from the buddy, folding edge-pool frames into the magazine when the buddy is empty at order 0 (R2-R2-10); release the lock before returning.
-3. Buddy allocation: find the smallest order `o >= order` with a non-empty list, remove the head, split down; then transition every covered frame of the returned block to (Owned, 0) and set each non-head covered frame's head_of to the head, all inside the same alloc critical section (domain lock on the buddy path, preemption disabled on the magazine path) (R3-R2-1). Buddy arithmetic in frame units: buddy = head ^ (1 << order); the computed buddy is checked in-domain before any coalesce or split. `live` is updated by 2^k for an order-k allocation.
+3. Buddy allocation: find the smallest order `o >= order` with a non-empty list, remove the head, split down; then transition every covered frame of the returned block to (Owned, 0), all inside the same alloc critical section (domain lock on the buddy path, preemption disabled on the magazine path) (R3-R2-1, R4-R2-2). Buddy arithmetic in frame units: buddy = head ^ (1 << order); the computed buddy is checked in-domain before any coalesce or split. `live` is updated by 2^k for an order-k allocation.
 4. Any failure returns Err with no state mutation (transactionality; verified in 92 row VP-10-1).
 
 `free(frame, order)`:
@@ -90,7 +90,7 @@ Worst case is O(max_order) through the buddy path; the magazine path is O(1). Sp
 3. A failed alloc leaves all counters, lists, pools, magazines, and metadata unchanged (enforcement: error; 92 row VP-10-1).
 4. Frames marked Boot are never returned by alloc; the boot allocator is retired before the first task-context allocation and later use panics. Boot-region retention: boot services code, boot services data, and loader data are marked Boot at handoff until the owning device is reset and its DmaDomain attached (70's quiescence step), then released (R2-R4-3) (enforcement: panic).
 5. The accounting identity `total = free + edges + magazines + owned` holds at every quiescent point (enforcement: audit; 92 row VP-10-3).
-6. For a split huge block, the head frame owns the block: every sub-page retain and drop routes to the head's FrameMeta, and the head is freed only when the last sub-mapping drops. The split operation elevates the head's refc to the number of live sub-mappings in one stated step; the last-drop free winner resets every covered frame's word before list insertion (R3-R2-1) (enforcement: Construct, verified by 92 row VP-10-5).
+6. For a split huge block the caller routes through the head FrameId carried by 15's Region.head and 55's cache entry: every retain, drop, and free passes the head, the head is freed only when the last sub-mapping drops, the split operation elevates the head's refc to the live sub-mapping count in one stated step, and the last-drop free winner resets every covered frame's word (the word only; there is no head_of field) before list insertion (R3-R2-1, R4-R2-2) (enforcement: Audit: a caller obligation, checked by the Tether source audit; 92 row VP-10-5).
 
 **Integration Points**
 Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).
