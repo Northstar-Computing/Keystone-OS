@@ -70,12 +70,12 @@ Transition table (all transitions are single CAS operations on FrameWord; R2-R2-
 `alloc(order, domain) -> Result<FrameId, KErr>`:
 1. If order is 0 and the magazine for the domain is non-empty, pop with preemption disabled; CAS the word from (Magazine, 0) to (Owned, 0); update live with an atomic increment. Cost O(1), no locks.
 2. If the magazine is empty, refill up to 32 frames under the domain lock from the buddy, folding edge-pool frames into the magazine when the buddy is empty at order 0 (R2-R2-10); release the lock before returning.
-3. Buddy allocation: find the smallest order `o >= order` with a non-empty list, remove the head, split down; CAS the returned head from (Free, 0) to (Owned, 0) before the frame is returned. Buddy arithmetic in frame units (R2-R2-4): buddy = head ^ (1 << order); the computed buddy is checked in-domain (`FrameMeta[buddy].domain == this domain` and buddy inside a span of this domain) before any coalesce or split.
+3. Buddy allocation: find the smallest order `o >= order` with a non-empty list, remove the head, split down; then transition every covered frame of the returned block to (Owned, 0) and set each non-head covered frame's head_of to the head, all inside the same alloc critical section (domain lock on the buddy path, preemption disabled on the magazine path) (R3-R2-1). Buddy arithmetic in frame units: buddy = head ^ (1 << order); the computed buddy is checked in-domain before any coalesce or split. `live` is updated by 2^k for an order-k allocation.
 4. Any failure returns Err with no state mutation (transactionality; verified in 92 row VP-10-1).
 
 `free(frame, order)`:
 1. Look up FrameMeta; CAS the word from (Owned, 0) to (Reclaim, 0). A mismatched state or order returns `Err(KErr::Invalid)`; this is the double-free and wrong-order guard, and the CAS makes it atomic against concurrent duplicate frees.
-2. The CAS winner inserts into the magazine if order is 0 and space exists (with preemption disabled on the owning CPU; R2-R2-13), into the edge pool if the frame came from an edge pool and the magazine is full, or coalesces upward under the domain lock while the in-domain buddy is Free at the same order.
+2. The CAS winner inserts into the magazine if order is 0 and space exists (with preemption disabled on the owning CPU), into the edge pool when the frame is edge-classified and the magazine is full, or coalesces upward under the domain lock while the in-domain buddy is Free at the same order. Edge classification is decidable by geometry: a frame is edge-classified when it lies inside none of the domain's BuddySpans, a lookup against Domain.spans (R3-R2-8).
 3. `drop_ref(frame)`: CAS from (Owned, n) to (Owned, n-1); at zero the releasing CPU completes the free path.
 
 All magazine accesses (pop, insert, refill write) run with preemption disabled on the owning CPU (R2-R2-13).
@@ -90,7 +90,7 @@ Worst case is O(max_order) through the buddy path; the magazine path is O(1). Sp
 3. A failed alloc leaves all counters, lists, pools, magazines, and metadata unchanged (enforcement: error; 92 row VP-10-1).
 4. Frames marked Boot are never returned by alloc; the boot allocator is retired before the first task-context allocation and later use panics. Boot-region retention: boot services code, boot services data, and loader data are marked Boot at handoff until the owning device is reset and its DmaDomain attached (70's quiescence step), then released (R2-R4-3) (enforcement: panic).
 5. The accounting identity `total = free + edges + magazines + owned` holds at every quiescent point (enforcement: audit; 92 row VP-10-3).
-6. For a split huge block, the head frame owns the block: every sub-page retain and drop routes to the head's FrameMeta, and the head is freed only when the last sub-mapping drops (enforcement: Construct, verified by 92 row VP-10-5) (R2-R2-11).
+6. For a split huge block, the head frame owns the block: every sub-page retain and drop routes to the head's FrameMeta, and the head is freed only when the last sub-mapping drops. The split operation elevates the head's refc to the number of live sub-mappings in one stated step; the last-drop free winner resets every covered frame's word before list insertion (R3-R2-1) (enforcement: Construct, verified by 92 row VP-10-5).
 
 **Integration Points**
 Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).

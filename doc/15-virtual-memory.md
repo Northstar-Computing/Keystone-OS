@@ -12,7 +12,11 @@ RegionKind  = enum {
     File(FileId, off: u64, private: bool),  // private: COW on write; shared requires the
                                             // write right on the file handle (55)
     Shared(GrantId),                   // grant perm, r and w only in R1 (60)
-    Device(PciAddr),                   // driver-declared perm, uncached
+    Device(HandoffId),             // driver- or firmware-declared device region, keyed
+                                  // by a Handoff id (the framebuffer is the one R1
+                                  // instance): RW, NX, write-combining, user-mappable at
+                                  // spawn, registered in the unsafe operation register
+                                  // (R3-R2-6, R3-R3-4)
     Kernel,
 }
 Region      = struct {
@@ -40,9 +44,11 @@ AddressSpace = struct {
     pcid:    u16,                 // freed at teardown only after an ipi_shootdown flush
                                  // of this PCID on every AS.cpus CPU; on exhaustion the
                                  // least-recently-used PCID is stolen after performing
-                                 // the same flush on every CPU in the victim's AS.cpus,
-                                 // completing before the new AS may use the PCID
-                                 // (R2-R1-2, R2-R2-6)
+                                 // the same flush on every CPU in the victim's AS.cpus;
+                                 // the victim is set PCID-less (sentinel) and marked
+                                 // flush_pending, and allocates a fresh PCID at its next
+                                 // switch; the live-address-space limit is 4096 and
+                                 // as_create beyond it returns KErr::Busy (R3-R1-8)
     flush_pending: AtomicBool,   // set by initiators under the AS lock; checked under
                                  // the AS lock inside the switch (05)
 }
@@ -60,15 +66,15 @@ Page fault path (task context, per-CPU):
    - File private: resolve through the page cache (55), retain one refc for the mapping, map read-only; a write fault takes the COW path.
    - File shared: resolve through the page cache; install the PTE read-only at first fault; a write fault marks the page cache frame dirty (55) and re-installs the PTE writable (one fault per page, no dirty-bit harvest; R2-R2-7).
    - Shared: read the grant object (60) for the frames; map with the grant perm; the mapping holds no reference, the grant object holds it.
-3. COW on a write fault (refc above 1 after the mapping's own retain): split the range to 4 KiB first when the region is huge; copy the full page through the direct map with the source retained first; drop the shared reference only after the private copy is installed.
+3. COW on a write fault: route by region kind, never by a numeric refc trigger (R3-R2-5). A write fault on a File private region takes the COW path: split the range to 4 KiB first when the region is huge; copy the full page through the direct map with the source retained first; drop the shared reference only after the private copy is installed. A write fault on a File shared region marks the page cache frame dirty and re-installs the PTE writable. A write fault on a Shared region is a permission violation (the grant perm already excludes w where not granted) and returns KErr::Fault.
 4. Install and revalidate (R2-R2-2): under the AS lock, re-lookup the region covering the faulting vaddr; if absent, no longer covering, or no longer permitting the access, abort: free the allocated or copied frame, drop the transient retain, return KErr::Fault. Otherwise install the PTE by a compare-and-swap from the non-present encoding; a concurrent resolver that loses the CAS frees its own frame, does not drop the shared reference, and retries the instruction. The winning CAS is the linearization point and the THPCS 16.4 publication point.
 
 `unmap(range)` and `mprotect(range, perm)`:
-1. Under the AS lock: remove or modify region records; perm is intersected with max_perm; a wider request returns KErr::Perm; x may be set only on regions carrying an image record; anonymous regions never gain x; grants are r and w only.
-2. Clear the PTEs with release stores; build one BatchDesc for the range (full_as when the range exceeds 64 pages); set flush_pending under the AS lock; drop the AS lock.
+1. Under the AS lock: remove or modify region records; perm is intersected with max_perm; a wider request returns KErr::Perm; x may be set only on regions carrying an image record; anonymous regions never gain x; grants are r and w only. Unmap of a Shared region removes the matching entry from the originating grant's mappings list under the grant lock (60) so revoke never unmaps stale ranges (R3-R2-4).
+2. Unmap clears the PTEs with release stores and drops the frame references after the last acknowledgement (huge mappings drop via the head frame, 10's sub-frame rule; grant mappings drop nothing). mprotect updates the permission bits of the existing PTEs in place with release stores on the same PFNs: no clear, no reinstall, no reference drop; the PTE stays present, so no fault window opens (R3-R2-2). For both, build one BatchDesc for the range (full_as when the range exceeds 64 pages); set flush_pending under the AS lock; drop the AS lock.
 3. A self-targeted batch is applied synchronously on the initiator (05); send ipi_shootdown to the remaining AS.cpus CPUs; the initiator waits with interrupts enabled, holding no other lock, bounded by the 10 ms safe-point interval, with a full-flush fallback.
 4. The initiator re-reads AS.cpus after sending; CPUs that appeared concurrently are covered by flush_pending inside the switch (05).
-5. Return only after every acknowledgement. Drop frame references for Anon and File mappings after the last acknowledgement (huge mappings drop via the head frame, 10's sub-frame rule); grant mappings drop nothing.
+5. Return only after every acknowledgement.
 6. Page-table frames: allocated at map time; freed only with the whole tree at AS teardown; table frames count against the process quota.
 
 Context switch: the switch (05) calls as_switch when the AS differs and updates the cpus bitmap under the AS lock.

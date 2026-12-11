@@ -20,12 +20,15 @@ Mandatory hardware feature table (boot refuses with a declared message on any ab
 
 | Feature | Check | Refusal message |
 |---|---|---|
-| x86-64-v3 baseline | CPUID leaf 7 EBX bit 5 (AVX2), bit 8 (BMI2); leaf 1 ECX bits 19, 20 (SSE4.1, SSE4.2); leaf 0x80000001 ECX bit 0 (LAHF/SAHF) | "cpu: x86-64-v3 required" |
+| x86-64-v3 baseline | leaf 7 EBX bits 3 (BMI1), 5 (AVX2), 8 (BMI2); leaf 1 ECX bits 0 (SSE3), 9 (SSSE3), 12 (FMA), 13 (CMPXCHG16B), 19 (SSE4.1), 20 (SSE4.2), 22 (MOVBE), 23 (POPCNT), 29 (F16C); leaf 0x80000001 ECX bits 0 (LAHF/SAHF), 5 (LZCNT) | "cpu: x86-64-v3 required" |
+| XSAVE, XSAVEOPT | leaf 1 ECX bits 26, 53 | "cpu: XSAVE/XSAVEOPT required" |
+| TSC-deadline timer mode | leaf 1 ECX bit 24; MSR 0x6E0 programmed at bring-up | "timer: TSC-deadline required" |
+| RDTSCP | leaf 0x80000001 EDX bit 27; IA32_TSC_AUX programmed to CpuId at bring-up | "cpu: RDTSCP required" |
 | SMEP, SMAP | CR4 bits | "cpu: SMEP/SMAP required" |
 | invariant, nonstop TSC | CPUID 80000007 EDX | "cpu: invariant TSC required" |
 | x2APIC | CPUID 1 ECX bit 21 | "cpu: x2APIC required" |
 | PCID | CPUID 1 ECX bit 17 | "cpu: PCID required" |
-| INVPCID | CPUID 7 EBX bit 16 | "cpu: INVPCID required" |
+| INVPCID | CPUID 7 EBX bit 10 | "cpu: INVPCID required" |
 | RDRAND | CPUID 1 ECX bit 30, startup and continuous health tests | "rng: RDRAND required" |
 | VT-d IOMMU | ACPI DMAR table | "iommu: VT-d required" |
 | MSI-X on PCIe devices | device capability | declared per device class |
@@ -80,20 +83,20 @@ Product inventory coverage (all 41 sections):
 | 15 | IPC | Designed (60) |
 | 16 | Executable loading | Designed (25, KEF); C runtime non-goal R1, recorded |
 | 17 | Core libraries | Tether runtime and syscall wrappers designed in 65; C stdlib non-goal R1 (recorded) |
-| 18 | Services | Designed (65) |
+| 18 | Services | 18.1 designed (65); 18.2 subset designed (log, console, network time); remainder deferred to R2 (recorded) |
 | 19 | Accounts | Single-operator R1; accounts deferred to R2 (recorded) |
 | 20 | Shell | Text console shell designed (65) |
 | 21 | File experience | Shell builtins (65): list, cat, stat; search deferred |
 | 22 | Printing | Non-goal R1 |
 | 23 | Packaging | Signed image model (25); installation is the documented ksboot install procedure (70); package manager deferred to R2 |
-| 24 | Utilities | Shell builtins: ps, kill, sysinfo (65) |
+| 24 | Utilities | Terminal, shell, and the listed builtins designed (65); remainder of 24.1 deferred with the desktop to R3 (recorded) |
 | 25 | Configuration | Boot config files (70); policy engine deferred to R2 |
 | 26 | Virtualization | Non-goal R1 |
 | 27 | Remote access | Non-goal R1 |
 | 28 | Enterprise | Non-goal R1 |
 | 29 | Accessibility | Deferred to R3 |
 | 30 | Internationalization | Console renders ASCII in R1; KS-FS names are byte strings; full Unicode deferred to R3 (recorded) |
-| 31 | Diagnostics | Designed: structured log, boot record (65) |
+| 31 | Diagnostics | Structured log and boot record designed (65); crash dumps, kernel tracing, and profiling APIs deferred to R2 (recorded) |
 | 32 | Backup | Deferred to R2 (with recovery) |
 | 33 | Updates | Deferred to R2; R1 is an engineering milestone; security-fix delivery is a R2 gate before any deployment (recorded) |
 | 34 | SDK | Deferred to R2; R1 development is in-tree |

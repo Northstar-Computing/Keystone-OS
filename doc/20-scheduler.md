@@ -68,7 +68,8 @@ Design parameters (recorded here, per the 90 boundary rule; R2-R1-14):
 | RT_WINDOW | 1000 ms, 8 x 125 ms slots |
 | RT_LIMIT | 950 ms of RT per trailing 1000 ms |
 | RT_FAIR_GUARANTEE | 45 ms Fair per 1000 ms window (target 50; 5 ms allowance for projection and delivery) |
-| RR_QUANTUM | 750_000 ns |
+| SLICE_MAX | 4_000_000 ns |
+| SLICE_RULE | slice = clamp(SLICE_FLOOR * weight / 1024, SLICE_FLOOR, SLICE_MAX) (R3-R1-10) |
 | KWORKER_BUDGET | 2_000_000 ns |
 | SAFE_POINT_INTERVAL | 10 ms maximum between safe points |
 | BALANCE_THRESHOLDS | Smt 12.5 percent, Llc 25, Package 25, Numa 50 (load delta ratio to authorize a pull) |
@@ -84,14 +85,14 @@ WakeFlags  = struct { preempt_if_outranks: bool }   // evaluated on the wake pat
 
 **Algorithm**
 Fair class policy (complete EEVDF):
-1. vtime advances at the interrupt-return safe point from the per-CPU accounting delta; eligibility: a task is eligible when ve <= rq.vtime; ve carried unchanged across sleeps (lag carry).
-2. At each enqueue after service: vd = ve + slice * 1024 / weight. The pick selects the eligible task with minimum vd.
+1. vtime advances at every interrupt return from the per-CPU accounting delta (R3-R1-6); eligibility: a task is eligible when ve <= rq.vtime; ve carried unchanged across sleeps (lag carry). On migration the pull rebases ve by the source and destination vtime difference (ve_new = ve_old - vtime_src + vtime_dst) so relative lag is preserved (R3-R1-1).
+2. At each enqueue after service: vd = ve + slice * 1024 / weight. The pick selects the eligible task with minimum vd; when the local queue is non-empty and no node is eligible, pick the node with minimum ve and run it (the task that becomes eligible earliest); running it advances vtime, which restores eligibility (R3-R1-1).
 3. After service of s ns: ve += s * 1024 / weight.
-4. Maintenance cost: O(k log n) per vtime advance for k eligibility flips; O(log n) amortized per pick (R2-R1-12).
+4. Maintenance cost: O(k log n) per vtime advance for k eligibility flips; O(log n) amortized per pick. The tree stores per-subtree minimum vd among eligible nodes and per-subtree minimum ve among ineligible nodes, so the maintenance pass descends to the flipping nodes without scanning (R3-R1-12).
 
 RT class: 32 priority lists, FIFO or RR per task flag; the RR quantum equals SLICE_FLOOR, after which the task is requeued at the tail of its list (R2-R1-8).
 
-RT throttle (trailing window, R1-R1-4, R2-R1-4): each CPU tracks RT consumption in an RtWindow. Dispatch of an RT task is denied while the trailing-1000 ms sum is at or above RT_LIMIT; while an RT task runs and any Fair task is runnable on the CPU, the preemption deadline is armed to the projected exhaustion instant (computed from the current sum and the remaining window) and rechecked every 125 ms; at exhaustion the running RT task is evicted at that preemption point and requeued. Invariant 5 below holds with the RT_FAIR_GUARANTEE allowance.
+RT throttle (trailing window): each CPU tracks RT consumption in an RtWindow. Dispatch of an RT task is denied while the trailing-1000 ms sum is at or above RT_LIMIT; while an RT task runs and any Fair task is runnable on the CPU, the preemption deadline is armed to the projected exhaustion instant minus SAFE_POINT_INTERVAL (clamped at now), so eviction is requested one safe-point interval before true exhaustion and RT_FAIR_GUARANTEE holds with its 5 ms allowance (R3-R1-2); the deadline is rechecked every 125 ms; at exhaustion the running RT task is evicted at that preemption point and requeued. Invariant 5 below holds with the RT_FAIR_GUARANTEE allowance.
 
 `schedule()` on CPU c, with explicit lock states:
 1. Preemption disabled. Take the local rq lock.
@@ -99,16 +100,18 @@ RT throttle (trailing window, R1-R1-4, R2-R1-4): each CPU tracks RT consumption 
 3. Pull attempt when local is empty: for each candidate remote rq in topology order, trylock the remote rq; on trylock failure skip to the next candidate (no blocking on a second rq lock: deadlock-free by construction). Under both locks, check candidacy: remote load exceeds local load by the level threshold, busiest excluding the local queue. Dequeue remotely, enqueue locally (atomic under both locks), release the remote lock, stop after one migrated task.
 4. Release the local rq lock before the register-switch portion; the switch itself runs with interrupts disabled (invariant 6); re-enable after.
 
-Wake path (R2-R1-3):
+Wake path:
 1. Target selection: task.cpu if idle within the same LLC domain, then the least-recently-used idle CPU in the LLC domain, else local enqueue.
-2. Preemption delivery on the target: if the woken task outranks the target's current task (RT over Fair; Fair over Fair only when preempt_if_outranks is set and the vd is strictly earlier), set need_resched under the target's rq lock and send ipi_resched; the IPI is mandatory for tickless targets, since no tick will deliver it.
-3. An idle target receives the enqueue plus a reschedule IPI. A wake on an on_cpu task defers the enqueue to the switching CPU.
+2. Preemption delivery on the target: outranking is the strict order over (class, priority) (R3-R1-7): RT over Fair unconditionally; RT over RT when the woken task's priority number is lower; Fair over Fair only when preempt_if_outranks is set and the vd is strictly earlier. When preemption applies, set need_resched under the target's rq lock and send ipi_resched; the IPI is mandatory for tickless targets, since no tick will deliver it.
+3. An idle target receives the enqueue plus a reschedule IPI. A wake on an on_cpu task defers the enqueue to the switching CPU; the switching CPU clears on_cpu and enqueues the outgoing task in a single rq-lock critical section, and the wake path checks on_cpu under the target runqueue's lock, so no double enqueue can occur (R3-R1-5).
 
 Deadline arming: the LAPIC deadline is armed to the earliest of the next timer heap event (40), the running task's slice end, and the RT throttle exhaustion instant.
 
 Balancing: pull attempts at schedule() when local is empty and periodically in task context with BALANCE_PERIOD decay; intra-LLC migration preserves cache affinity; cross-LLC migration accepts the cost; at most one task per attempt.
 
-Deferred work handoff (R2-R1-1, permitted cycle 20/40): the ISR's bucket enqueue advances the tail and sets the per-Cpu pending dwork bit; the interrupt-return safe point (20's code, running in task context of the interrupted task or entering the kworker) sees the bit, and all scheduler mutations (vtime commit from the accounting delta, eligibility maintenance, kworker activation) happen there under the rq lock. The kworker drains its bucket with KWORKER_BUDGET per activation and a per-item time check; timer callbacks run as DeferredWork items carrying the TimerEvent, in the kworker (never in the ISR).
+Deferred work handoff (permitted cycle 20/40): the ISR's bucket enqueue advances the tail and sets the per-Cpu pending dwork bit. The publication is consumed at every interrupt return, regardless of the interrupted ring (R3-R1-6): the accounting delta is committed, the eligibility maintenance runs, and the kworker is activated under the rq lock in the interrupted task's context. The preemption decision (need_resched) still waits for a safe point, so the preemption model is unchanged. The kworker drains its bucket with KWORKER_BUDGET per activation and a per-item time check; timer callbacks run as DeferredWork items carrying the TimerEvent, in the kworker (never in the ISR).
+
+Global lock order (THPCS 16.6, R3-R1-9), outermost first: domain (10), timer heap (40, interrupt-disabling local), rq (20, task-context only), AS (15), grant (60), futex bucket (60). The rq-rq trylock rule and the heap's local-disable rule are per-class additions. `wake` collects the woken task list under the bucket lock and performs the wakes after dropping it, so no remote rq spin occurs under a shared bucket lock.
 
 Safe points, cancellation, quiescence (R2-R1-6):
 1. Safe points: syscall entry, syscall exit, interrupt return to user, park entry and exit, and explicit checks in long kernel loops; maximum interval SAFE_POINT_INTERVAL.

@@ -33,7 +33,9 @@ Waiter      = struct {
     state:    enum { Waiting, Fired, Cancelled },
 }
 ```
-256 futex buckets indexed by a bit-mix of the user address. The bucket lock is the only lock in a futex operation.
+Ordering claims in this document follow the 05 per-profile rule (R2-R3-12): on KS-A a release store suffices at each publication named below; on KS-B pair it with an acquire load per 05.
+
+256 futex buckets indexed by a bit-mix of the user address. The bucket lock is the only lock in a futex operation, taken after every other lock class in the 20 global order.
 
 **Algorithm**
 `wait_compare(addr, expected, timeout)`:
@@ -45,9 +47,9 @@ Waiter      = struct {
 `wake(addr, count)`: take the bucket lock, fire up to count waiters FIFO, mark each Fired, wake each task, drop the lock. User-side protocol: the mutator performs an atomic RMW with release semantics on the word, then calls wake; the kernel-side acquire on bucket access pairs with it (THPCS 16.3, 16.4). The kernel does not verify the user-side release; misuse degrades to a missed wake covered by the timeout (documented limitation, 60 invariant 5 class).
 
 Grant lifecycle:
-1. `grant_create(as, range, perm)` (R2-R2-3): the interface takes a range in the granter's address space, not raw frame numbers. The kernel walks the granter's page tables (15), requires every covered page to be mapped by the granter with the required perm, retains one reference per frame (10), and records the frames in the grant object. perm is r and w only; a w grant requires a writable mapping in the granter's AS.
-2. `grant_map`: under the grant lock, validate the epoch against the current generation, install the mapping in the target AS, record (target, range) in the grant's mappings list. A concurrent `grant_revoke` holds the same lock, so a racing map either completes before the epoch advance and is torn down by the revoke, or fails.
-3. `grant_revoke`: under the grant lock, advance the epoch and set dead; enumerate the recorded mappings; unmap each through the 15 shootdown path; after every invalidation acknowledgement, drop the grant's references. The quiescence wait is bounded by the 10 ms safe-point interval declared in 20 (maximum safe-point interval; the wait needs one increment of quiesce_gen per CPU).
+1. `grant_create(as, range, perm)`: the interface takes a range in the granter's address space, not raw frame numbers. Domain rule (R3-R4-1): the range must lie entirely in the user half below the kernel boundary, must exclude the fixed ABI pages, and the walk reads region records under the AS lock (not raw PTEs), requiring every covered page to be covered by a user-kind region record (Anon, File, Shared) whose effective perm satisfies the request; any Device, Kernel, or supervisor mapping in the range rejects the call with KErr::Perm. The kernel retains one reference per frame (10) and records the frames in the grant object. perm is r and w only; a w grant requires a writable user-kind region in the granter's AS. grant_create does not release the granter's charge: the charge follows the frame until it is freed (R3-R2-3).
+2. `grant_map`: under the grant lock, validate the epoch, validate the target vaddr (user half, ABI pages excluded, no overlap with an existing region), install the mapping in the target AS, record (target, range) in the mappings list. A concurrent `grant_revoke` holds the same lock, so a racing map either completes before the epoch advance and is torn down by the revoke, or fails.
+3. `grant_revoke`: under the grant lock, advance the epoch and set dead; enumerate the recorded mappings; revalidate each against the current region table (kind Shared with this grant's id) and skip entries that no longer match, with the skip counted (R3-R2-4); unmap each valid entry through the 15 shootdown path; after every invalidation acknowledgement, drop the grant's references and release the frames' charges (R3-R2-3). The quiescence wait is bounded by the 10 ms safe-point interval declared in 20.
 
 Pipes: ring buffer over granted frames, capacity 64 KiB default. The writer's blocking wait carries a per-call timeout parameter: default 5000 ms, range 0..=60000 ms, unit ms, settable at pipe creation; expiry returns `KErr::TimeOut` with no data consumed (R1-R4-21). A read wakes writers.
 

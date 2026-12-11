@@ -53,7 +53,7 @@ Fuzz target table (R1-R4-13, R1-R5-9):
 | sqe-batch | 50 | mutated SQE batches and ring-index sequences against the validation rules (R2-R5-8) | 8 h | 200 seeds |
 | grant-ops | 60 | randomized grant create, map, revoke sequences with racing map and revoke on two CPUs (R2-R5-8) | 4 h | property-driven |
 
-Failure-path obligations (THPCS 37.3): allocation failure on 10 and 15 paths; ring and bucket exhaustion on 50 and 40 paths; quota exhaustion on 25; mount rejection on 55; timer heap overflow (KErr::Busy fallback) on 52.
+Failure-path obligations (THPCS 37.3): allocation failure on 10 and 15 paths; ring and bucket exhaustion on 50 and 40 paths; quota exhaustion on 25; mount rejection on 55; timer heap overflow (KErr::Busy fallback) on 52; cancellation of a parked syscall and of a task mid-teardown (20, 25, 30; R3-R5-5); device-failure injection driving the 50 reset path; a memory-pressure harness driving the 80 stages with the kill-entry threshold, victim selection, and dampening counters checked; torn-root and stale-generation images for 55 mount recovery plus a crash-consistency test interrupting between the data-durability point and the root flip; the RDRAND health-test failure path (40; R3-R4-6); LogRing wrap behavior on a read-only volume (65).
 
 Conformance suites: syscall ABI suite (every entry and the KErr table), KS-FS operation suite, TCP/UDP loopback suite, boot phase suite (70 timestamps and refusal paths), log chain suite (65), scheduler suite (EEVDF eligibility, the RT throttle window under RT saturation, the slice guarantee, quiescence within the 10 ms bound; R2-R5-8), ipc suite (futex wake semantics, grant lifecycle including revoke-while-mapped, pipe blocking and timeout; R2-R5-8).
 

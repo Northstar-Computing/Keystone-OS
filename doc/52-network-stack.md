@@ -45,10 +45,10 @@ Per-protocol validation table (R1-R4-19), checked in this order, each failure dr
 |---|---|---|
 | Ethernet | ethertype in the supported set; frame length at least the header | fixed |
 | IPv4 | version; IHL >= 5; IHL*4 <= total length; total length <= received and >= IHL*4; segment length = total length - IHL*4, computed only after the check | fixed |
-| IPv6 | version, payload length <= received; extension chain: at most 8 headers, each length field bounded | chain <= 8 |
+| IPv6 | version; payload length <= received; extension chain at most 8 headers, each length field bounded; segment length = payload length minus the extension-header chain bytes consumed, computed after the chain bound check (R3-R4-9) | chain <= 8 |
 | IPv6 fragments | dropped and counted (no reassembly in R1) | fixed |
 | IPv4 fragments | minimum reassembly only (IPv4 minimum, declared); overflow drops | 64 KiB |
-| TCP | data offset >= 5, data offset*4 <= segment length (segment length as defined in the IPv4 row) | fixed |
+| TCP | data offset >= 5, data offset*4 <= segment length (segment length as defined in the IPv4 row for IPv4-carried segments and in the IPv6 row for IPv6-carried segments; R3-R4-9) | fixed |
 | UDP | length field <= received and >= 8 | fixed |
 
 Header definitions per row: Ethernet header is the fixed 14 bytes; the full IPv4 header is IHL*4 bytes; the fixed IPv4 part is 20 bytes; the UDP header is 8 bytes (R2-R4-14).

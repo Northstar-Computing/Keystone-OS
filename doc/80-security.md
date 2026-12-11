@@ -45,14 +45,14 @@ Hardening baseline:
 6. All executable images are Ed25519-verified before mapping; image sections are private copies owned by the process, never page-cache aliases; unsigned code never executes (25).
 7. The IOMMU is mandatory; every device sits in its own DmaDomain attached before the controller is enabled; there is no identity window (50, 01).
 8. Secrets: key material lives in SecretHandle regions; zeroization uses volatile stores plus a compiler barrier the toolchain cannot remove (THPCS 34.9). Constant-time, per routine (THPCS 34.5, 34.6): Ed25519 verification operates on public keys and public signatures, so constant-time behavior is not required for it; the DRBG must not use secret-dependent table indices or branches, and the evidence plan (target, compiler, input classification, leakage model, analysis method) is due before the R1 milestone closes. Both ship on security boundaries; this is what is claimed about each (R1-R4-9).
-9. Entropy (executed by 40 per this policy). Credit table: RDRAND is credited 1:1 only after startup and continuous health tests (repetition count and adaptive proportion) pass; aperiodic interrupt timing is credited 1 bit per 1000 aperiodic interrupts (device completions, keyboard, network; fixed-period timer interrupts are excluded); the boot clock is credited 0 bits; the sampled quantity is the TSC read at interrupt entry, bounded per sample; the credit rates are recorded assumptions of this threat model (R2-R4-10). RDRAND is mandatory (01), so there is no RDRAND-absent fallback; the ksboot reduced-entropy exception is deleted as dead (R2-R4-6, R2-R4-17). Mixing: concatenation and SHA-256 into the DRBG seed. First seed at 256 bits; getrandom returns KErr::Again before it; ASLR placement blocks before it (25). Periodic reseed every 300 s after first seed.
+9. Entropy (executed by 40 per this policy): the credit table, the aperiodic-only interrupt credit, the sampled quantity, and the mixing construction are declared there; the runtime health-test failure rule (quarantine, audit, serve-until-reseed-bound then KErr::Busy, estimate reset at reseed) is specified in 40 and mirrored here as policy (R3-R4-6). RDRAND is mandatory (01); there is no RDRAND-absent fallback; the ksboot reduced-entropy exception is deleted as dead.
 10. Speculative execution: on CPUs with architectural mitigations, no software thunking; otherwise retpoline-class mitigation at boot and it is recorded. Residual exposure is the exception record below, not a silent omission.
 
 Memory pressure policy, stages in order (R2-R4-11):
 0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve.
 1. Reclaim clean page-cache frames (55): immediate, no I/O.
 2. Write back dirty page-cache frames within the bounded per-device budget (55).
-3. Kill-entry threshold: kill only when stages 1 and 2 cannot raise free memory above the reserve within 500 ms of sustained stage-1/2 activity. The victim score is `charged / quota` over recorded counters (25's charged counter is the single charge owner; it covers the process's mappings, pins, page-cache frames it faulted, and kernel buffers held on its behalf, including socket queues, 52); the highest score is killed; the OOM audit event uses the pre-allocated LogRing write path (65), safe under exhaustion. Kill dampening: a minimum 500 ms interval between kills, a per-process kill counter in the audit record, and escalation to a forced reclaim before any second kill of the same process. The console path and the kernel reserve are protected by pre-reserved frames.
+3. Kill-entry threshold: kill only when stages 1 and 2 cannot raise free memory above the reserve within 500 ms of sustained stage-1/2 activity. Victim selection (R3-R4-5): rank by absolute charged frames first, with charged over quota only as a secondary preference among near-equal consumers; the OOM-protected set (init, the console service, the log service) is skipped unless it is the only remaining candidate; ties break toward the longer-lived process; when no unprotected process has a nonzero charge, the policy records the condition and refuses to kill. The victim score draws on 25's charged counter, the single charge owner (mappings, pins, page-cache frames, kernel buffers including socket queues, and grant-held frames until freed); the highest-ranked victim is killed; the OOM audit event uses the pre-allocated LogRing write path (65), safe under exhaustion. Kill dampening: a minimum 500 ms interval between kills, a per-process kill counter in the audit record, and escalation to a forced reclaim before any second kill of the same process. The console path and the kernel reserve are protected by pre-reserved frames.
 
 Defense-in-depth decisions (THPCS 34.11, each recorded):
 - Stack canaries: adopted.
@@ -86,7 +86,7 @@ Privileged operation register (THPCS 35.1; reviewer is the round record that cov
 | 18 | KASLR bias application | 70 (ksboot) | loader | position-independent image verified | R3 round 1 |
 | 19 | initial PML4 and direct map construction | 70 (ksboot), 15 | loader | memory map parsed | R2 round 1 |
 | 20 | SMP trampoline (INIT/SIPI/SIPI, long mode) | 70 | ring0 | MADT parsed; trampoline at 0x8000 | R3 round 1 |
-| 21 | vol_mount (mount validation) | 55 | ring0 | transfer-gated handle; validation table passed | R4 round 1 |
+| 21 | vol_mount (mount validation) | 55 | ring0 | write right on the block-device handle; validation table passed | R4 round 2 |
 | 22 | frame alloc/free/refc (metadata state machine) | 10 | ring0 | state transitions per the 10 table | R2 round 1 |
 | 23 | page fault resolution (PTE CAS) | 15 | ring0 | region lookup; CAS install | R2 round 1 |
 | 24 | LogRing write (restricted context) | 65, 80 | ring0 | no alloc, no I/O on the path | R4 round 2 |
@@ -94,7 +94,7 @@ Privileged operation register (THPCS 35.1; reviewer is the round record that cov
 | 26 | descriptor-table loads (lgdt, lidt) | 05, 70 | ring0 | GDT and TSS declared in 05 | R3 round 2 |
 | 27 | XCR0 programming (XSETBV) | 05, 70 | ring0 | XSAVE area sized at bring-up | R3 round 2 |
 | 28 | PCIe config-space and BAR access | 50, 70 | ring0 | controller owned; domain attached | R3 round 2 |
-| 29 | hlt (idle path) | 20 | ring0 | idle task defined; no waiters pending | R1 round 2 |
+| 29 | hlt (idle path) | 20 | ring0 | idle task defined; the waiter-count rule of 20 applies: hlt is permitted with the SAFE_POINT_INTERVAL timer armed when waiters are present (R3-R1-11) | R1 round 3 |
 
 Exception records (THPCS 52.3, all eight fields each). RDRAND is mandatory (01) so the ksboot reduced-entropy case is dead and carries no record (R2-R4-6):
 

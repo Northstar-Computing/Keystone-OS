@@ -26,25 +26,25 @@ LogRing      = struct {           // pre-allocated at boot, 256 KiB
 }
 
 Console      = struct {
-    fb:       Framebuffer,        // from the 70 Handoff: address, geometry, format of
-                                  // the UEFI graphics output protocol mode read before
-                                  // ExitBootServices (R2-R5-9)
-    font:     [u8; 4096],         // 8x16 ASCII font, 96 glyphs
+    fb:       Handle,             // the kernel maps the Handoff framebuffer range into
+                                  // the console service's AS at spawn as a Device
+                                  // region (15): RW, NX, write-combining, excluded
+                                  // from user ASLR, listed in the init grant set,
+                                  // revocable at teardown (R3-R2-6, R3-R3-4)
+    font:     [u8; 4096],         // 8x16 font, 256 glyph slots; the ASCII 96 mapped,
+                                  // the remainder reserved (R3-R5-7)
     text:     [u16; 80*25],       // software text buffer blitted to the linear
                                   // framebuffer; no legacy VGA text mode dependency
-    serial:   Handle,             // serial console, always attached; fallback when no
-                                  // framebuffer was handed off
-    kbd:      Handle,             // PS/2 keyboard; see the input contract below
+    serial:   Handle,             // serial console driver owned by 40; fallback when
+                                  // no framebuffer was handed off
+    kbd:      Handle,             // the kernel's PS/2 driver (40) exposes a bounded
+                                  // key-event queue through this handle (R3-R3-4);
+                                  // the console service owns no device registers
 }
 
-Kbd         = struct {            // PS/2 controller contract per THPCS 44.4 (R2-R5-3)
-    regs:     Mmio<0x60/0x64>,    // data port 0x60, status/command port 0x64; byte-wide
-                                  // accesses only; controller reset sequence at init
-    irq:      IrqVector,          // IRQ1 via the IOAPIC platform path (01, 40)
-    scancode: u8,                 // set 2 with controller translation to set 1;
-                                  // escape-prefix handling bounded
-    queue:     Ring<KeyEvent; 64>,// key event queue delivered to this console's input
-                                  // handle; bounded, drop-and-count at overflow
+Kbd         = struct {            // the kernel-side PS/2 driver contract lives in 40
+    queue:     Ring<KeyEvent; 64>,// the bounded key-event queue this handle reads;
+                                  // overflow drops and counts (40 invariant)
 }
 
 Runtime      = struct {           // the user-space runtime every program runs on
@@ -57,20 +57,20 @@ Runtime      = struct {           // the user-space runtime every program runs o
                                   // run constructors, call main, exit with the code
 }
 ```
-Init grant set (the complete authority inventory at boot; single owner here, referenced by 25): console out, console in, root volume, boot config, log drain (R2-R4-16).
+Init grant set (the complete authority inventory at boot; single owner here, referenced by 25): console out (framebuffer Device region plus serial handle), console in (key-event queue handle), root volume, boot config, log drain (R2-R4-16, R3-R3-4).
 
 **Algorithm**
 Init sequence (PID 1):
 1. Parse the boot config (validated per 70 field rules).
 2. Start the log service: drain the kernel LogRing to the protected destination file on the root volume; the handle is never granted to any other process; append-only, hash-chained; retention 4 MiB with rotation.
-3. Start the console service (framebuffer text buffer with the serial fallback); initialize the PS/2 controller per the register contract, attach IRQ1 through the 40 platform path, and enable the key event queue.
+3. Start the console service: attach the framebuffer Device mapping granted by the kernel at spawn and the serial driver (40); the PS/2 driver is already running in 40 with its bounded key-event queue; the console service is event and render only, owning no device registers (R3-R3-4).
 4. Start the network service (time synchronization supplies bounded step-monotonic adjustments to 40).
 5. Start the shell on the console.
 6. Supervise: on service exit, apply the RestartPolicy; the forced-reclaim escalation applies only when the exit cause was an OOM kill; other causes record the audit event and notify without reclaiming (R2-R4-12).
 
 Service startup order is a topological sort over the declared wants graph, O(V + E), parallel start where the partial order allows. The structured log write path: format into a stack record (bounded 128 B), hash-chain, copy into the LogRing with a release store; the drain runs in the log service's task context. Read access is console-only or by a transfer-gated handle granted by init.
 
-Keyboard input contract: the PS/2 controller is initialized per the register table (command 0xAA self-test, 0xAB port test, enable scanning, set scancode translation); the ISR is bounded and enqueues into the bounded queue; the console service drains the queue and delivers key events to the input handle's readers.
+Keyboard input contract: the kernel-side driver in 40 initializes the controller (self-test, port test, enable scanning, scancode translation), owns the ISR, and enqueues into the bounded queue; the console service drains the queue through its input handle and renders (R3-R3-4).
 
 User-space runtime: the startup convention and wrapper table are compiled into every image by the Tether toolchain at the recorded flags; the heap grows through sys_map and never shrinks in R1; the runtime holds no handles beyond those passed by the spawner.
 

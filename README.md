@@ -6,10 +6,11 @@ https://github.com/axiomzero2/tether-compiler
 
 ### Status
 
-Design phase, revision 2. Component specifications live in `doc/`. Revision
-history and adversarial review records live in `reviews/`. The review protocol
-is `doc/95-review-protocol.md`. R1 is an engineering milestone: a
-single-operator, multi-process, capability-isolated text-console system.
+Design phase. Component specifications live in `doc/`. Revision history and
+adversarial review records live in `reviews/`; the review records are the
+revision authority. The review protocol is `doc/95-review-protocol.md`.
+R1 is an engineering milestone: a single-operator, multi-process,
+capability-isolated text-console system.
 
 ### Standards
 

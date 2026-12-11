@@ -7,7 +7,7 @@ KS-FS is the native filesystem. It owns the on-disk format, the extent map, the 
 ```text
 Block       = u32                 // block index; 4096 bytes per block, one block per frame
 Checksum    = u32                 // crc32c, hardware-accelerated (SSE4.2 is inside the
-                                 // x86-64-v2 baseline, 01)
+                                 // x86-64-v3 floor, 01; R3-R3-12)
 
 Inode       = struct {
     id:       FileId,             // u64, owned here (00)
@@ -73,7 +73,8 @@ Depends on: 10 (page cache frames), 15 (file-backed mapping; permitted cycle, 00
 Depended on by: 25 (image reads reach 25 only via 30's ImageSource composition), 30 (file ops at the composition point), 65 (config and log files).
 Signatures at the boundary:
 ```text
-fn vol_mount(dev: Handle) -> Result<Handle, KErr>          // transfer-gated (25)
+fn vol_mount(dev: Handle) -> Result<Handle, KErr>          // write right on the
+                                                           // block-device handle (55)
 fn fs_lookup(v: Handle, path: &Path) -> Result<Handle, KErr>
 fn fs_read(v: Handle, fh: Handle, off: u64, buf: UserPtr, len: u32) -> Result<u32, KErr>
 fn fs_write(v: Handle, fh: Handle, off: u64, buf: UserPtr, len: u32) -> Result<u32, KErr>

@@ -19,15 +19,14 @@ cross-cutting  : scope (01), boot (70), security policy (80), and the registers:
                  performance (90), test (91), verification (92), review (95)
 ```
 
-The L0 primitives carry all target-specific mechanisms; L1 and L2 documents reference them by name only (`tlb_invalidate_local`, `tlb_shootdown_batch`, `as_switch`, `fence_release`, `fence_acquire`, `ipi_resched`, `ipi_shootdown`, `syscall_entry`, `syscall_exit`, `timer_reprogram`). Ordering claims in L1 and L2 documents name their target profile; on KS-A (x86-64 TSO) release stores suffice and plain loads are ordered, on KS-B consumers require acquire loads and a barrier precedes every device doorbell store.
+The L0 primitives are the signatures 05 actually declares; L1 and L2 documents reference them by name only: `tlb_invalidate_local`, `as_switch`, `fence_release`, `fence_acquire`, `ipi_resched`, `ipi_shootdown`, `context_switch_core`, `percpu`, `timer_reprogram`. The syscall and interrupt trampolines are defined normatively in 30 and 40; 05 owns the per-CPU state, the descriptor tables, the MSRs, and the IST assignments. Ordering claims in L1 and L2 documents name their target profile and follow the 05 per-profile rule; the documentation pipeline checks the profile tag on every ordering claim (R2-R3-12).
 
 Edge classes (R2-R5-1):
 1. Call edges: a component document may call components in lower layers or laterally in the same layer, never upward and never into cross-cutting documents (policy is referenced, not called). Cross-cutting documents may call components.
 2. Permitted-cycle register (THPCS 2.3; each entry names the interface each side owns and a one-line justification):
    - 20 and 40: 40 owns the WorkBucket and registers its drain entry point; 20 owns the kworker executor and calls the drain. Interrupt deferral requires both a producer-owned queue and a scheduler-owned execution entity.
-   - 15 and 55: 55 owns the page-cache fill interface called by the 15 File fault path; 15 owns the mapping interface called by 55. File-backed memory requires both a cache owner and a mapping owner.
-   - 15 and 60: 60 owns the grant objects read by the 15 Shared fault path; 15 owns the mapping install called by 60's grant_map and grant_revoke. Shared memory requires both an authority owner and a mapping owner.
-3. Handoff-data class: components consume 70's Handoff structures (memory map, ACPI data, framebuffer record, boot config) during 70's init sequence; this is data consumption, not a component call into 70, so no component lists 70 as a call dependency.
+   - 15, 55, 50, and 60 as the file-backed and shared-memory service group: 55 owns the page-cache fill interface called by the 15 File fault path; 50 owns the device I/O the fills ride on; 60 owns the grant objects read by the 15 Shared fault path; 15 owns the mapping interface called by 55 and 60. File-backed memory and shared memory require a cache owner, an I/O owner, an authority owner, and a mapping owner; the four form one service group and one init-order group.
+3. Handoff-data class: components consume 70's Handoff structures (memory map, ACPI data, framebuffer record, boot config) during 70's init sequence; this is data consumption, not a component call into 70, so no component lists 70 as a call dependency. Handle resolution and rights checks happen at the 30 composition point: 30 resolves handles through 25 and passes rights-checked parameters into 50 and 60, so no component calls upward.
 
 Shared identifier and boundary types (single owner per type; all other documents reference, never redefine):
 
