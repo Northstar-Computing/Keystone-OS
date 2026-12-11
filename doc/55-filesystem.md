@@ -33,9 +33,11 @@ Txn         = struct {
 
 PageCache   = struct {
     frames:   LruList,             // eviction policy below; clean frames first,
-                                  // dirty after writeback (R1-R2-15)
-    charged:  BTreeMap<ProcessId, i64>,  // page-cache frames are charged to the
-                                         // faulting or mapping process (80's OOM input)
+                                  // dirty after writeback
+    charged:  BTreeMap<ProcessId, i64>,  // derived diagnostic only: the authoritative
+                                         // charge lives in 25's per-process counter;
+                                         // this map is recomputed for reporting and is
+                                         // never an input to the OOM policy (R2-R4-8)
 }
 ```
 FileId is owned here (00). crc32c is accidental-corruption detection only; on-disk authenticity is out of scope for the fixed root volume in R1 and is recorded as a limitation (R1-R4-17).
@@ -46,13 +48,13 @@ Copy-on-write update path:
 2. Atomically publish: write the new root block, then flip `SuperBlock.root` and increment `gen` with a single aligned 8-byte release store. A reader sees either the old root with the old gen or the new root with the new gen; blocks of the other generation are ignored during recovery.
 3. Free the old blocks only after the flip is durable; the free list is itself COW.
 
-Page cache integration and ownership (R1-R2-7): the page cache holds its own reference for every cached frame; a mapping holds one additional reference at fault; eviction removes the frame from the LRU list and drops the cache reference, so a frame with live mapping references stays allocated until they drain. Write path copies into the page cache and marks dirty; writeback batches 1 MiB per device queue.
+Page cache integration and ownership: the page cache holds its own reference for every cached frame; a mapping holds one additional reference at fault. Charge rules (R2-R2-8, R2-R4-8): the charge follows the faulting process and is recorded in 25's charged counter; reclaim (stage 1 or writeback) releases the charge, so quota recovers with the reclaim stages; fs_read fills are charged to the reading process; a frame still mapped after its charger exits becomes pool-owned. Write path: syscall writes copy into the page cache and mark dirty; a write fault on a shared mapping marks the frame dirty and re-installs the PTE writable (15; R2-R2-7); writeback batches 1 MiB per device queue.
 
 Eviction policy (R1-R2-15): under memory pressure (80 stages), reclaim clean page-cache frames first (no I/O, immediate); then write back dirty frames within a bounded per-device budget; frames pinned for in-flight DMA are excluded until the device completes; only then does 80 proceed toward the kill stage.
 
 Recovery on mount: read the superblock, take the root with the highest valid generation whose blocks all checksum correctly; replay nothing (COW needs no journal).
 
-Mount-time validation invariants (R1-R4-17): per-block type and generation checks; extent bounds against device geometry; tree depth cap 4 and fan-in bounds per node; inode size bounds; any failure rejects the block as absent. `vol_mount` requires a transfer-gated block-device handle (25): mount authority is the transfer right on the volume handle, granted by init (65).
+Mount-time validation invariants: per-block type and generation checks; extent bounds against device geometry; tree depth cap 4 and fan-in bounds per node; inode size bounds; any failure rejects the block as absent. Rights derivation (R2-R4-9): fs_lookup assigns the volume handle's read and write rights to the created file handle; fs_write and writable shared mappings (15) require the write right on the file handle; handle passing requires the transfer right (25) and gates delegation only. vol_mount authority is an operation right: write on the block-device handle, granted by init (65).
 
 Renames are one COW transaction covering both parents; no intermediate state is observable after recovery. Inline data up to 1024 bytes avoids block allocation; growth beyond it migrates to extents on the next write transaction.
 
@@ -67,8 +69,8 @@ Cost: extent lookup and insert O(log n); read hit O(1) copy; writeback O(batch).
 6. Mount validation rejects any structurally invalid block as absent (enforcement: error; the table in the Algorithm section is the check list).
 
 **Integration Points**
-Depends on: 50 (device I/O, FUA ordering), 10 (page cache frames), 15 (file-backed mapping, private and shared flags), 25 (volume handles, ImageSource reads reach 25 only via 30's composition point).
-Depended on by: 25 (image reads via 30), 30 (file ops), 65 (init and the shell).
+Depends on: 10 (page cache frames), 15 (file-backed mapping; permitted cycle, 00: this document owns the page-cache fill interface called by the 15 File fault path; 15 owns the mapping interface called here), 25 (volume handles), 50 (device I/O, FUA ordering).
+Depended on by: 25 (image reads reach 25 only via 30's ImageSource composition), 30 (file ops at the composition point), 65 (config and log files).
 Signatures at the boundary:
 ```text
 fn vol_mount(dev: Handle) -> Result<Handle, KErr>          // transfer-gated (25)

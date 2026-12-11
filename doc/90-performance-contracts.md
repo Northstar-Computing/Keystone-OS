@@ -53,9 +53,11 @@ Boundary rule (R1-R5-10): a performance claim is a measured or objective value o
 **Algorithm**
 Qualification flow for a contract:
 1. Declare the objective with all Appendix F fields; not-applicable fields carry a reason.
-2. Produce the candidate set from the candidate matrix below (all eleven THPCS Appendix B rows; SMT-CANDIDATE is supported through the workbench, 92).
+2. Produce the candidate set from the candidate matrix below (the hot-path class is defined with the matrix; SMT-CANDIDATE is not applicable for R1 with a recorded reason and an R2 review trigger, R2-R5-4).
 3. Measure per THPCS 40: at least 30 trials after warm-up (register policy), affinity pinned, frequency governor fixed and recorded; distribution reported as p50, p99, p99.9; outliers are kept with a note, never silently dropped (40.8); measurement integrity per 40.7: an anti-elimination harness pattern (results folded into a checksum consumed after the run) and a reviewed harness overhead calibration.
 4. Accept if the objective holds for the metric and tail under the recorded environment; mark the evidence class; requalify per 41.6.
+
+Algorithm complexity: not applicable (register document; the qualification flow is the algorithm, O(1) per row above the measurement work; R2-R5-11).
 
 Port method (R1-R5-4): a named benchmark corpus maintained as dual-target source (Tether and C), compiled per side with recorded toolchains and flags; a null-benchmark harness overhead calibration measured on both systems and subtracted from latency figures; comparability classes: kernel-path latency rows are comparable across systems; user-code-dominated throughput rows are not comparable and carry device-relative baselines.
 
@@ -63,42 +65,58 @@ Baseline set: BR-1 is Linux 6.12 LTS on the same target hardware with a recorded
 
 Register rows (all Draft, all E0, all hardware Unknown until 01 is populated):
 
-| ID | Component | Objective | Baseline |
-|---|---|---|---|
-| PC-10-1 | Frame allocator | order-0 alloc via magazine: p50 < 50 ns, p99 < 150 ns | BR-1 |
-| PC-10-2 | Frame allocator | order-0 free via magazine: p50 < 50 ns, p99 < 150 ns | BR-1 |
-| PC-15-1 | Virtual memory | anonymous first-touch fault incl. fill: p50 < 2 us, p99 < 8 us | BR-1 |
-| PC-15-2 | Virtual memory | unmap 1 GiB, full invalidation acked: p99 < 3 ms | BR-1 |
-| PC-15-3 | Virtual memory | huge-page diagnostic: TLB miss rate with and without 2 MiB on the declared workload (THPCS 11.6 justification; gates default enablement) | BR-1 |
-| PC-20-1 | Scheduler | context switch incl. XSAVE: p50 < 800 ns, p99 < 2 us | BR-1 |
-| PC-20-2 | Scheduler | wake-to-run cross-CPU (idle target, same LLC): p99 < 5 us | BR-1 |
-| PC-20-3 | Scheduler | schedule() pick path, 16 runnable: p50 < 150 ns | BR-1 |
-| PC-25-1 | Process | handle-table lookup: p50 < 40 ns (on the PC-30-1 path) | BR-1 |
-| PC-30-1 | Syscall | trivial non-blocking call round trip: p50 < 60 ns | BR-1 |
-| PC-30-2 | Syscall | ABI page clock_gettime: p50 < 20 ns | BR-1 |
-| PC-40-1 | Interrupt | ISR WCET bound at or under 2 us per registered ISR, justified and verified per THPCS 43.6; acceptance by bound (R1-R5-3) | BR-1 |
-| PC-40-2 | Interrupt | ISR distribution: p99.9 < 2 us per registered ISR; supporting evidence only | BR-1 |
-| PC-50-1 | I/O | 4 KiB random read, QD 1, warm cache miss: p99 < 15 us | BR-1 |
-| PC-50-2 | I/O | 4 KiB random read, QD 32: throughput within 95% of the device ceiling | none (device-relative) |
-| PC-52-1 | Network | TCP RTT loopback half-trip: p50 < 15 us | BR-1 |
-| PC-52-2 | Network | 1500 B TCP send syscall-to-doorbell: p50 < 5 us | BR-1 |
-| PC-55-1 | Filesystem | 4 KiB page cache read hit: p50 < 1 us | BR-1 |
-| PC-55-2 | Filesystem | fsync 64 KiB file, FUA path: p99 < 400 us | BR-1 |
-| PC-60-1 | IPC | futex wake-to-parked-task-wake: p99 < 8 us | BR-1 |
-| PC-70-1 | Boot | kmain to init spawn: < 400 ms | none (own objective) |
-| PC-80-1 | Security | Ed25519 verify: < 3 ms per MiB on the declared target (gates PC-70-1 and every spawn) | BR-1 |
-| PC-C-1 | Composite | build-like mixed CPU and filesystem load across 8 processes; objective set at qualification | BR-1 |
-| PC-C-2 | Composite | network request-response stream with concurrent storage I/O; objective set at qualification | BR-1 |
-| PC-C-3 | Composite | multi-process console session replay; objective set at qualification | BR-1 |
+| ID | Component | Objective (metric, tail, target; workload; input distribution) | Baseline | Context | Limits | Determinism |
+|---|---|---|---|---|---|---|
+| PC-05-1 | Arch primitives | ipi_shootdown send to last acknowledgement, 8 targets: p99 < 20 us (R2-R5-5) | BR-1 | kernel, task context | not applicable (fixed structures) | not applicable |
+| PC-05-2 | Arch primitives | context_switch_core save-restore portion: p50 < 400 ns (R2-R5-5) | BR-1 | kernel, switch section | not applicable | not applicable |
+| PC-10-1 | Frame allocator | order-0 alloc via magazine: p50 < 50 ns, p99 < 150 ns; single-threaded hot loop | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-10-2 | Frame allocator | order-0 free via magazine: p50 < 50 ns, p99 < 150 ns; paired with PC-10-1 | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-15-1 | Virtual memory | anonymous 4 KiB first-touch fault incl. fill; huge faults excluded, they are PC-15-3 (R2-R2-14): p50 < 2 us, p99 < 8 us | BR-1 | kernel, fault context | not applicable | not applicable |
+| PC-15-2 | Virtual memory | unmap 1 GiB, full invalidation acked: p99 < 3 ms | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-15-3 | Virtual memory | diagnostic: TLB miss rate with and without 2 MiB on the declared workload; decision rule: 2 MiB default enablement only if the miss rate improves by at least 10 percent (R2-R5-2); the row also carries the huge first-touch fill cost | BR-1 | kernel, fault context | not applicable | not applicable |
+| PC-20-1 | Scheduler | context switch incl. XSAVE: p50 < 800 ns, p99 < 2 us; measured-components: 05 | BR-1 | kernel, switch section | not applicable | not applicable |
+| PC-20-2 | Scheduler | wake-to-run cross-CPU (idle target, same LLC): p99 < 5 us; measured-components: 05 | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-20-3 | Scheduler | schedule() pick path, 16 runnable: p50 < 150 ns | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-25-1 | Process | handle-table lookup: p50 < 40 ns (on the PC-30-1 path) | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-30-1 | Syscall | trivial non-blocking call round trip: p50 < 60 ns; measured-components: 05 | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-30-2 | Syscall | ABI page clock_gettime: p50 < 20 ns | BR-1 | user context | not applicable | not applicable |
+| PC-40-1 | Interrupt | ISR WCET bound at or under 2 us per registered ISR, justified and verified per THPCS 43.6; acceptance by bound (R1-R5-3) | BR-1 | kernel, ISR context | bounded loops declared at registration | not applicable |
+| PC-40-2 | Interrupt | ISR distribution: p99.9 < 2 us per registered ISR; supporting evidence only | BR-1 | kernel, ISR context | not applicable | not applicable |
+| PC-50-1 | I/O | 4 KiB random read, QD 1, warm cache miss: p99 < 15 us | BR-1 | kernel, kworker context | not applicable | not applicable |
+| PC-50-2 | I/O | 4 KiB random read, QD 32: throughput within 95% of the device ceiling | none (device-relative) | kernel, kworker context | not applicable | not applicable |
+| PC-52-1 | Network | TCP RTT loopback half-trip: p50 < 15 us | BR-1 | kernel, flow CPU | not applicable | not applicable |
+| PC-52-2 | Network | 1500 B TCP send syscall-to-doorbell: p50 < 5 us | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-55-1 | Filesystem | 4 KiB page cache read hit: p50 < 1 us | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-55-2 | Filesystem | fsync 64 KiB file, FUA path: p99 < 400 us | BR-1 | kernel, kworker context | not applicable | not applicable |
+| PC-60-1 | IPC | futex wake: waker syscall entry to the woken task's first user instruction: p99 < 8 us (renamed, R2-R5-13) | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-70-1 | Boot | kmain to init spawn: < 400 ms | none (own objective) | kernel, boot context | not applicable | not applicable |
+| PC-80-1 | Security | Ed25519 verify: < 3 ms per MiB on the declared target (gates PC-70-1 and every spawn) | BR-1 | kernel, task context | not applicable | not applicable |
+| PC-C-1 | Composite | build-like mixed CPU and filesystem load, 8 processes; file sizes 4 KiB to 4 MiB; operation mix 60 percent read, 30 percent write, 10 percent create/delete: per-task wall-time p99 within 1.5x of the BR-1 dual-target corpus result on the same hardware | BR-1 | mixed | 2 GiB floor per 01 | not applicable |
+| PC-C-2 | Composite | network request-response stream (64 B request, 4 KiB response, exponential think time 5 ms mean) with concurrent QD-32 storage I/O: p99 < 50 us | BR-1 | mixed | 2 GiB floor per 01 | not applicable |
+| PC-C-3 | Composite | console session replay: keystroke-to-echo p99 < 50 ms, an absolute user-perceivable target; measured-components: 65 (R2-R5-5) | BR-1 | mixed | 2 GiB floor per 01 | not applicable |
 
-Micro rows are diagnostic; composite rows gate qualification (THPCS 40.2, R1-R5-5).
+Every row carries the Appendix F field set (R1-R5-2); not-applicable entries carry a reason. Micro rows are diagnostic; composite rows gate qualification (THPCS 40.2, R1-R5-5). Composite targets are revisable only through the register's revision mechanism and only before the first measurement of that row, never after (R2-R5-2).
 
 Regression thresholds (THPCS 41.4, R1-R5-8):
 - Composite rows: a regression above 5 percent on p50 or above 10 percent on p99 blocks acceptance of the change.
 - Micro rows: tolerance 15 percent with a recorded-justification path.
 - No aggregate score may trade a gain on one row against a regression on another; each row decides independently.
 
-Candidate matrix (R1-R5-11): rows are the contract IDs above; columns are the eleven Appendix B candidates (TETHER-REFERENCE, TETHER-SAFE-O2, TETHER-SAFE-O3, TETHER-LTO, TETHER-PGO, TETHER-UNSAFE, TETHER-INTRINSIC, ASM-X86, ASM-A64, JOINT, SMT-CANDIDATE). Defaults for R1: ASM-A64 is not applicable for every row (x86-64 only, 01); every other column is required for hot-path rows and not-applicable-with-reason for the remainder; the full per-row matrix is maintained with the register and audited at qualification.
+Candidate matrix (R2-R5-11). Hot-path rows, the class that requires the full candidate set: PC-10-1, PC-10-2, PC-15-1, PC-20-1, PC-20-2, PC-20-3, PC-25-1, PC-30-1, PC-30-2, PC-50-1, PC-52-2, PC-55-1, PC-60-1, PC-05-2. All other rows: not applicable with a reason (single-implementation components: boot, fsync, WCET, composites, diagnostics). Cell values for the eleven THPCS Appendix B candidates:
+
+| Candidate | Hot-path rows | Other rows |
+|---|---|---|
+| TETHER-REFERENCE | required | required |
+| TETHER-SAFE-O2 | required | required |
+| TETHER-SAFE-O3 | required | required |
+| TETHER-LTO | required | not applicable (whole-program tests exist; single kernel image; reason recorded) |
+| TETHER-PGO | required at first qualification | not applicable (reason recorded) |
+| TETHER-UNSAFE | required | not applicable with reason |
+| TETHER-INTRINSIC | required | not applicable with reason |
+| ASM-X86 | required | not applicable with reason |
+| ASM-A64 | not applicable (x86-64 only, 01) | not applicable (x86-64 only, 01) |
+| JOINT | required | not applicable with reason |
+| SMT-CANDIDATE | not applicable for R1: no solver-generated candidates are produced in R1; review trigger at R2 start (R2-R5-4) | not applicable for R1, same reason |
 
 **Invariants**
 1. A performance claim is a measured or objective value of a register metric; parameter constants live in component Formal Definitions; acceptance bounds always have rows (enforcement: audit; the claims check flags violations).
@@ -116,7 +134,6 @@ fn contract_add(c: PerfContract) -> Result<(), KErr>
 fn claim_record(cl: Claim) -> Result<(), KErr>
 fn contract_status(id: ContractId) -> Result<Status, KErr>
 ```
-Algorithm complexity: not applicable (register document; the qualification flow is the algorithm and its steps are O(1) per row above the measurement work).
 
 **Known Limitations**
 No row has a measurement; the entire register is Draft at E0. BR-1 requires reference hardware not yet procured (01 CPU column Unknown). The dual-target corpus exists as a method, not yet as code; until the corpus exists, no row can enter Measuring.

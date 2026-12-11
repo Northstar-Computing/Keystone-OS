@@ -6,13 +6,19 @@ This component owns the threat model, the privilege model, the signing trust cha
 **Formal Definitions**
 ```text
 TrustStore   = struct {
-    root:    Ed25519,             // embedded in ksboot at ksboot build time (70);
-                                 // the kernel and init are verified by ksboot and
-                                 // re-verified at load against the same root
+    root:    Ed25519,             // embedded in ksboot at ksboot build time (70)
     keys:    Vec<DelegatedKey>,   // delegated signers; each entry carries expiry
-                                 // semantics and is checked at verify time
-    revoked: Vec<KeyId>,          // compiled-in revocation list, updated on rebuild
+                                 // semantics and a usage scope; the compiled-in
+                                 // revocation list is checked at verify time
 }
+DelegatedKey = struct {
+    key:      Ed25519,
+    expires:  u64,               // checked at verify time (R2-R4-1)
+    usage:    enum { Kernel, Init, Driver, UserImage },
+}                             // only the embedded root or a Kernel-scoped key signs
+                              // KIF and init; scoping enforced at verify time in
+                              // ksboot and the 25 loader (R2-R4-1)
+// revoked: compiled-in revocation list, updated on rebuild
 
 EntropyPool  = struct {
     state:   CsprngState,         // ChaCha20-based DRBG
@@ -22,9 +28,11 @@ EntropyPool  = struct {
 There is no Principal or CapSet type: authority flows only through handle rights with the transfer rule (25, 60). The ASLR and getrandom policy below is part of this document.
 
 **Algorithm**
-Threat model (THPCS 34.2, with entry points and trust boundaries):
+Threat model (THPCS 34.2, with assets, objectives, entry points, and trust boundaries):
+- Assets: process isolation, kernel integrity, secrets, availability of the console path.
+- Security objectives: unsigned code never executes; one process cannot read or write another process's memory; no process can consume unaccounted kernel memory; the console path stays available (R2-R4-5).
 - Attacker capabilities: unprivileged user code, network input, file contents. Out of scope: physical access, firmware compromise above the Secure Boot chain, proximity side channels.
-- Entry points (the complete list): syscalls (30), page faults (15), the ABI pages (30), submission ring entries (50), network frames (52), on-disk metadata (55), boot config (70), grant operations (60).
+- Entry points (the complete list): syscalls (30), page faults (15), the ABI pages (30), submission ring entries (50), network frames (52), on-disk metadata (55), the KEF image parser (25), ACPI table parsing (70), boot config (70), grant operations (60) (R2-R4-15).
 - Trust boundaries: user to kernel at the entry points above; device to kernel at the DmaDomain edge (50); disk to kernel at the mount validation edge (55).
 - R1 is single-operator, multi-process (01): a second local user is not in the R1 threat model; accounts and inter-user protection are deferred to R2 and recorded in 01.
 
@@ -37,13 +45,14 @@ Hardening baseline:
 6. All executable images are Ed25519-verified before mapping; image sections are private copies owned by the process, never page-cache aliases; unsigned code never executes (25).
 7. The IOMMU is mandatory; every device sits in its own DmaDomain attached before the controller is enabled; there is no identity window (50, 01).
 8. Secrets: key material lives in SecretHandle regions; zeroization uses volatile stores plus a compiler barrier the toolchain cannot remove (THPCS 34.9). Constant-time, per routine (THPCS 34.5, 34.6): Ed25519 verification operates on public keys and public signatures, so constant-time behavior is not required for it; the DRBG must not use secret-dependent table indices or branches, and the evidence plan (target, compiler, input classification, leakage model, analysis method) is due before the R1 milestone closes. Both ship on security boundaries; this is what is claimed about each (R1-R4-9).
-9. Entropy (R1-R4-10). Credit table: RDRAND is credited 1:1 only after startup and continuous health tests (repetition count and adaptive proportion) pass; interrupt timing is credited 1 bit per 1000 interrupts; the boot clock is credited 0 bits. Mixing: concatenation and SHA-256 into the DRBG seed. First seed at 256 bits; `getrandom` returns KErr::Again before it; ASLR placement blocks before it (25). Periodic reseed every 300 s after first seed. When RDRAND is absent: the fallback blocks getrandom and ASLR until the threshold is reached from the other sources; ksboot reduced-entropy KASLR is a recorded exception (70, and the exception table below).
+9. Entropy (executed by 40 per this policy). Credit table: RDRAND is credited 1:1 only after startup and continuous health tests (repetition count and adaptive proportion) pass; aperiodic interrupt timing is credited 1 bit per 1000 aperiodic interrupts (device completions, keyboard, network; fixed-period timer interrupts are excluded); the boot clock is credited 0 bits; the sampled quantity is the TSC read at interrupt entry, bounded per sample; the credit rates are recorded assumptions of this threat model (R2-R4-10). RDRAND is mandatory (01), so there is no RDRAND-absent fallback; the ksboot reduced-entropy exception is deleted as dead (R2-R4-6, R2-R4-17). Mixing: concatenation and SHA-256 into the DRBG seed. First seed at 256 bits; getrandom returns KErr::Again before it; ASLR placement blocks before it (25). Periodic reseed every 300 s after first seed.
 10. Speculative execution: on CPUs with architectural mitigations, no software thunking; otherwise retpoline-class mitigation at boot and it is recorded. Residual exposure is the exception record below, not a silent omission.
 
-Memory pressure policy (R1-R4-4), stages in order:
+Memory pressure policy, stages in order (R2-R4-11):
+0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve.
 1. Reclaim clean page-cache frames (55): immediate, no I/O.
 2. Write back dirty page-cache frames within the bounded per-device budget (55).
-3. Kill: the victim score is `charged / quota` over recorded counters (25 charged includes the process's mappings, pins, and page-cache frames it faulted); the highest score is killed; the OOM audit event uses the pre-allocated LogRing write path (65), which is safe under exhaustion. Kill dampening: a minimum 500 ms interval between kills, a per-process kill counter in the audit record, and escalation to a forced reclaim before any second kill of the same process. The console path and the kernel reserve (64 MiB) are protected by pre-reserved frames.
+3. Kill-entry threshold: kill only when stages 1 and 2 cannot raise free memory above the reserve within 500 ms of sustained stage-1/2 activity. The victim score is `charged / quota` over recorded counters (25's charged counter is the single charge owner; it covers the process's mappings, pins, page-cache frames it faulted, and kernel buffers held on its behalf, including socket queues, 52); the highest score is killed; the OOM audit event uses the pre-allocated LogRing write path (65), safe under exhaustion. Kill dampening: a minimum 500 ms interval between kills, a per-process kill counter in the audit record, and escalation to a forced reclaim before any second kill of the same process. The console path and the kernel reserve are protected by pre-reserved frames.
 
 Defense-in-depth decisions (THPCS 34.11, each recorded):
 - Stack canaries: adopted.
@@ -80,22 +89,29 @@ Privileged operation register (THPCS 35.1; reviewer is the round record that cov
 | 21 | vol_mount (mount validation) | 55 | ring0 | transfer-gated handle; validation table passed | R4 round 1 |
 | 22 | frame alloc/free/refc (metadata state machine) | 10 | ring0 | state transitions per the 10 table | R2 round 1 |
 | 23 | page fault resolution (PTE CAS) | 15 | ring0 | region lookup; CAS install | R2 round 1 |
-| 24 | LogRing write (restricted context) | 65, 80 | ring0 | no alloc, no I/O on the path | R4 round 1 |
+| 24 | LogRing write (restricted context) | 65, 80 | ring0 | no alloc, no I/O on the path | R4 round 2 |
+| 25 | interrupt-state manipulation (cli, sti) | 30, 05, 40 | ring0 | per the entry and lock contracts | R3 round 2 |
+| 26 | descriptor-table loads (lgdt, lidt) | 05, 70 | ring0 | GDT and TSS declared in 05 | R3 round 2 |
+| 27 | XCR0 programming (XSETBV) | 05, 70 | ring0 | XSAVE area sized at bring-up | R3 round 2 |
+| 28 | PCIe config-space and BAR access | 50, 70 | ring0 | controller owned; domain attached | R3 round 2 |
+| 29 | hlt (idle path) | 20 | ring0 | idle task defined; no waiters pending | R1 round 2 |
 
-Exception records (THPCS 52.3, all eight fields each):
+Exception records (THPCS 52.3, all eight fields each). RDRAND is mandatory (01) so the ksboot reduced-entropy case is dead and carries no record (R2-R4-6):
 
-| Field | Speculative execution exception | ksboot reduced-entropy KASLR |
-|---|---|---|
-| Requirement | THPCS 34.7 | THPCS 34.7 (via 80 item 9 policy) |
-| Scope | user-to-user cross-address-space transient execution, R1 | ksboot base randomization on CPUs without RDRAND |
-| Reason | mitigation selection depends on the target CPU population, Unknown in 01 | ksboot predates the kernel DRBG; RDRAND is the only strong pre-kernel source |
-| Risk | cross-address-space secret disclosure between local processes | predictable kernel base on the affected population |
-| Compensating controls | process isolation, KASLR, user ASLR, single-operator deployment | none beyond the declared population (RDRAND present on the supported list, 01) |
-| Expiration | the earlier of R2 start or 2027-06-30 | the earlier of R2 start or 2027-06-30 |
-| Approving authority | the review board owner named by 95 | the review board owner named by 95 |
-| Approval | recorded in reviews/round-2 | recorded in reviews/round-2 |
+| Field | Speculative execution exception |
+|---|---|
+| Requirement | THPCS 34.7 |
+| Scope | user-to-user cross-address-space transient execution, R1 |
+| Reason | mitigation selection depends on the target CPU population, Unknown in 01 |
+| Risk | cross-address-space secret disclosure between local processes |
+| Compensating controls | process isolation, KASLR, user ASLR, single-operator deployment |
+| Expiration | the earlier of R2 start or 2027-06-30 |
+| Approving authority | the spec owner per 95 (exception approvals are recorded in the round records) |
+| Approval | recorded in reviews/round-2 and reviews/round-3 |
 
 Audit: security events (image verification failures, grant revocations, OOM kills with dampening counters, entropy state, IOMMU violations, log chain breaks) go to the structured log (65) with bounded formatting; the write path is safe under failure and exhaustion (pre-allocated LogRing).
+
+Algorithm complexity: not applicable (policy document; the checks above are the algorithm).
 
 **Invariants**
 1. No mapping is both writable and executable, checked at every mapping path: mmap, mprotect, image load, grant_map (enforcement: error KErr::Perm; restated by 15 invariant 2).

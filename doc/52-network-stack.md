@@ -10,9 +10,13 @@ Socket      = struct {
     proto:    enum { Tcp, Udp },
     local:    EndPoint, remote: EndPoint,
     state:    TcpState,           // TCP only; UDP sockets are always Ready
-    rx:       BoundedQueue<FrameId>,  // page-cache-backed receive frames, cap 1024 frames
+    rx:       BoundedQueue<FrameId>,  // page-cache-backed receive frames, cap 1024 frames;
+                                  // every queued frame is charged to the owning
+                                  // process's charged counter (25); ByteQuota is a
+                                  // sub-limit inside the process frame quota, not an
+                                  // independent budget (R2-R4-2)
     tx_q:     BoundedQueue<PinSet>,   // pinned user frames awaiting completion
-    quota:    ByteQuota,          // per-socket byte budget, default 4 MiB
+    quota:    ByteQuota,          // per-socket sub-limit, default 4 MiB
 }
 EndPoint    = struct { addr: IpAddr, port: u16 }
 FlowKey     = struct { src: IpAddr, dst: IpAddr, proto: u8, ports: (u16, u16) }
@@ -40,12 +44,14 @@ Per-protocol validation table (R1-R4-19), checked in this order, each failure dr
 | Layer | Checks (in order) | Bound |
 |---|---|---|
 | Ethernet | ethertype in the supported set; frame length at least the header | fixed |
-| IPv4 | version, IHL >= 5, IHL*4 <= received, total length <= received and >= header | fixed |
+| IPv4 | version; IHL >= 5; IHL*4 <= total length; total length <= received and >= IHL*4; segment length = total length - IHL*4, computed only after the check | fixed |
 | IPv6 | version, payload length <= received; extension chain: at most 8 headers, each length field bounded | chain <= 8 |
 | IPv6 fragments | dropped and counted (no reassembly in R1) | fixed |
 | IPv4 fragments | minimum reassembly only (IPv4 minimum, declared); overflow drops | 64 KiB |
-| TCP | data offset >= 5, data offset*4 <= segment length | fixed |
-| UDP | length field <= received and >= header | fixed |
+| TCP | data offset >= 5, data offset*4 <= segment length (segment length as defined in the IPv4 row) | fixed |
+| UDP | length field <= received and >= 8 | fixed |
+
+Header definitions per row: Ethernet header is the fixed 14 bytes; the full IPv4 header is IHL*4 bytes; the fixed IPv4 part is 20 bytes; the UDP header is 8 bytes (R2-R4-14).
 
 Send path: `io_submit` with NetSend pins user pages, builds segment headers in the per-CPU header scratch (registered in the NIC's DmaDomain at ring creation, 50), requests the marked offloads, and posts the pinned set with a release-store doorbell (a barrier precedes the doorbell on KS-B, 05). Completion drops the pins. Congestion control: CUBIC.
 
@@ -57,11 +63,11 @@ Cost: parse O(1) per header with the chain bound; flow lookup O(1) hash; send pa
 1. A frame handed to the stack is delivered to a socket queue, forwarded (not in R1), or dropped with a counter; never leaked, never double-enqueued (enforcement: audit).
 2. Every header field access is preceded by a bounds check against the validated received length, per the table (enforcement: audit; the table is the check list).
 3. A pinned send frame stays pinned until the device completion acknowledgement; the pin list is per request tag (enforcement: construction-enforced; THPCS 14.2).
-4. Socket queues are bounded by quota; the stack never blocks interrupt or deferred context on a full queue (enforcement: audit).
+4. Socket queues are bounded by quota; the stack never blocks interrupt or deferred context on a full queue; socket-queued frames are excluded from page-cache eviction until delivered or dropped with a counter (enforcement: audit; R2-R4-2).
 5. TCP state transitions are driven only on the flow CPU for a given socket; no two CPUs process one socket concurrently (enforcement: construction-enforced).
 
 **Integration Points**
-Depends on: 50 (rings, completions, pinning, header scratch domain), 40 (flow timers, deferred work), 10 (receive frames), 60 (socket readable events, waits), 05 (doorbell ordering, fences).
+Depends on: 10 (receive frames), 40 (flow timers, deferred work), 50 (rings, completions, pinning, header scratch domain), 60 (socket readable events, waits), 05 (doorbell ordering, fences).
 Depended on by: 30 (socket ops), 65 (the time service supplies bounded step-monotonic adjustments to 40).
 Signatures at the boundary:
 ```text

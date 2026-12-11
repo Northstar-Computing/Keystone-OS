@@ -61,6 +61,8 @@ Verification-round exit rule (R1-R5-24): a verification-round finding above Info
 
 Implementation-phase classification (THPCS 52.1, R1-R5-25): when implementation begins, audit findings use the same severity ladder and likelihood axis, applied to code artifacts; Construct-class obligations map to the verification plan rows (92); enforcement-class violations map to Low or Medium by impact. This extension lives here so the design ladder is not silently reused outside its scope.
 
+Roles (R2-R5-7): the reviewers as above; the spec owner (the revision committer) writes dispositions, approves exception records per THPCS 52.3 with the approval recorded in the round record, and owns the freeze decision; the standards owner governs the four standards and is outside this protocol's authority.
+
 Reviewer domains and their primary standard surface:
 1. R1 Scheduling and execution contexts: THPCS Parts IV and XII; documents 20, 40, and the scheduling portions of 15.
 2. R2 Memory and allocation: THPCS Part III and CEP-SMT-01; documents 10, 15, and the memory portions of 50 and 55.
@@ -81,6 +83,8 @@ Depended on by: the release process (design freeze is a gate for implementation 
 Signatures at the boundary: none; this protocol operates on documents only.
 
 **Known Limitations**
-The protocol reviews design documents; it does not review code, which does not exist yet. Rounds are sequential; there is no partial review of a subset of documents. The protocol has no authority over the standards; a finding that requires changing a standard is recorded as Info with a recommendation to the standards owner (two such findings exist from round 1: R1-R4-22 and R1-R5-27).
+The protocol reviews design documents; it does not review code, which does not exist yet. Rounds are sequential; there is no partial review of a subset of documents. The protocol has no authority over the standards; a finding that requires changing a standard is recorded as Info with a recommendation to the standards owner. Three such findings exist: R1-R4-22 and R1-R5-27 from round 1, and R2-R5-14 from round 2.
 
 Algorithm complexity: not applicable (process document; the round loop is the algorithm and each round is bounded by the document set, O(pages) in review reading).
+
+Invariant enforcement classes: 1, 2, 3, and 5 are Audit (checked by the documentation pipeline and the round records); 4 is Construct, verified by the round record itself.

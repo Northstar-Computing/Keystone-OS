@@ -11,20 +11,22 @@ TargetMatrix row (THPCS Appendix K format; Unknown stays Unknown, never guessed)
 
 | Target | CPU | Microarch | ABI | ISA baseline | Extensions | Memory | Status |
 |---|---|---|---|---|---|---|---|
-| KS-A | Unknown | Unknown | SysV-like, Tether | x86-64-v2 | AVX2, BMI2, PCID, INVPCID (mandatory) | DDR, 2 GiB floor | Pending |
+| KS-A | Unknown | Unknown | SysV-like, Tether | x86-64-v3 | PCID, INVPCID (mandatory above v3) | DDR, 2 GiB floor | Pending |
 | KS-B | Unknown | Unknown | AAPCS64, Tether | AArch64 v8.4 | LSE, SVE (runtime dispatch) | DDR, 2 GiB floor | Deferred |
-```
 
-Mandatory hardware feature table (boot refuses with a declared message on any absent row; the check is an explicit step in 70's Early phase):
+The floor is x86-64-v3 (which contains the v2 subset, including SSE4.2 for crc32c) plus INVPCID, PCID, x2APIC, and invariant TSC (R2-R3-8).
+
+Mandatory hardware feature table (boot refuses with a declared message on any absent row; the check is an explicit step in 70's Early phase). The tables in this document are annexes to the sections that use them (R2-R5-10):
 
 | Feature | Check | Refusal message |
 |---|---|---|
-| x86-64-v2 baseline | CPUID leaves 7, 1 | "cpu: x86-64-v2 required" |
+| x86-64-v3 baseline | CPUID leaf 7 EBX bit 5 (AVX2), bit 8 (BMI2); leaf 1 ECX bits 19, 20 (SSE4.1, SSE4.2); leaf 0x80000001 ECX bit 0 (LAHF/SAHF) | "cpu: x86-64-v3 required" |
 | SMEP, SMAP | CR4 bits | "cpu: SMEP/SMAP required" |
 | invariant, nonstop TSC | CPUID 80000007 EDX | "cpu: invariant TSC required" |
 | x2APIC | CPUID 1 ECX bit 21 | "cpu: x2APIC required" |
 | PCID | CPUID 1 ECX bit 17 | "cpu: PCID required" |
 | INVPCID | CPUID 7 EBX bit 16 | "cpu: INVPCID required" |
+| RDRAND | CPUID 1 ECX bit 30, startup and continuous health tests | "rng: RDRAND required" |
 | VT-d IOMMU | ACPI DMAR table | "iommu: VT-d required" |
 | MSI-X on PCIe devices | device capability | declared per device class |
 | checksum offload on supported NICs | device capability | declared per NIC list |
@@ -33,7 +35,7 @@ Release evidence mapping (THPCS 48.1). R1 is an engineering milestone, not a shi
 
 | 48.1 evidence class | Producing artifact |
 |---|---|
-| Source and dependency revisions | 92 TTH dependency register |
+| Source and dependency revisions | 92 TTH dependency register and the 92 supply-chain register |
 | Build configuration manifests | 91 build matrix |
 | Test results | 91 conformance suites |
 | Static analysis and TAIE | 92 verification plan |
@@ -62,7 +64,7 @@ Product inventory coverage (all 41 sections):
 | Section | Area | Disposition |
 |---|---|---|
 | 1 | Platform | Designed subset: one architecture, UEFI 2.5+, ACPI 6.x; editions: single configuration; ARM deferred (KS-B) |
-| 2 | Firmware, boot, recovery | 2.1 to 2.3 designed (70, 80 shim enrollment); 2.4 recovery environment deferred to R2 (recovery needs the update channel, both recorded) |
+| 2 | Firmware, boot, recovery | 2.1 designed (70, 80 shim enrollment); 2.2 designed except fallback selection (deferred to R2 with recovery); 2.3 service startup designed, login screen and profile loading deferred with accounts to R2 (row 19) |
 | 3 | Kernel | Designed (05, 10, 15, 20, 25, 40) |
 | 4 | Memory | Designed subset: no swap, no compaction; working set by quotas (15) |
 | 5 | Security | Designed subset: capability handles, signing, entropy, hardening, IOMMU (80); identity, ACLs, DAC, measured boot, encryption at rest, firewall, certificate store deferred to R2/R3 (recorded); R1 is single-operator, multi-process |

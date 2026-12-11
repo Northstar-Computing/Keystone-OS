@@ -8,13 +8,13 @@ This component owns user-facing wait and wake operations, event objects, shared 
 Grant       = struct {
     id:       GrantId,            // owned here (00)
     frames:   Vec<FrameId>,       // references held by this grant object only;
-                                  // mappings hold none (R1-R2-7)
-    perm:     Perm,               // r and w only in R1; x is never granted (R1-R4-2)
+                                  // mappings hold none
+    perm:     Perm,               // r and w only in R1; x is never granted
     epoch:    u64,                // revocation generation
     dead:     AtomicBool,
     mappings: Vec<(ProcessId, VRange)>,  // recorded by grant_map under the grant lock;
                                          // a target may map one grant at several vaddrs,
-                                         // all recorded (R1-R4-3)
+                                         // all recorded
 }
 
 Event       = struct {
@@ -44,8 +44,8 @@ Waiter      = struct {
 
 `wake(addr, count)`: take the bucket lock, fire up to count waiters FIFO, mark each Fired, wake each task, drop the lock. User-side protocol: the mutator performs an atomic RMW with release semantics on the word, then calls wake; the kernel-side acquire on bucket access pairs with it (THPCS 16.3, 16.4). The kernel does not verify the user-side release; misuse degrades to a missed wake covered by the timeout (documented limitation, 60 invariant 5 class).
 
-Grant lifecycle (R1-R4-3):
-1. `grant_create(frames, perm)`: requires the granter to own the frames with a writable mapping for a w grant; perm is r and w only; the grant object takes the references.
+Grant lifecycle:
+1. `grant_create(as, range, perm)` (R2-R2-3): the interface takes a range in the granter's address space, not raw frame numbers. The kernel walks the granter's page tables (15), requires every covered page to be mapped by the granter with the required perm, retains one reference per frame (10), and records the frames in the grant object. perm is r and w only; a w grant requires a writable mapping in the granter's AS.
 2. `grant_map`: under the grant lock, validate the epoch against the current generation, install the mapping in the target AS, record (target, range) in the grant's mappings list. A concurrent `grant_revoke` holds the same lock, so a racing map either completes before the epoch advance and is torn down by the revoke, or fails.
 3. `grant_revoke`: under the grant lock, advance the epoch and set dead; enumerate the recorded mappings; unmap each through the 15 shootdown path; after every invalidation acknowledgement, drop the grant's references. The quiescence wait is bounded by the 10 ms safe-point interval declared in 20 (maximum safe-point interval; the wait needs one increment of quiesce_gen per CPU).
 
@@ -61,15 +61,15 @@ Cost: bucket operations O(1) amortized (list insert and removal O(1)); grant rev
 5. The wake protocol pairs with a user-side release; an unpaired wake is a documented limitation, not a kernel-enforced invariant (enforcement: audit-only class).
 
 **Integration Points**
-Depends on: 20 (park, wake, quiescence_wait), 15 (grant mapping, shootdown unmap), 25 (handles, transfer right), 10 (grant references).
-Depended on by: 50 (completion waits), 52 (socket readable events), 30 (wait ops), 65 (services).
+Depends on: 10 (grant references via retain), 15 (grant mapping, shootdown unmap; permitted cycle, 00: this document owns the grant objects read by the 15 Shared fault path; 15 owns the mapping install called here), 20 (park, wake, quiescence_wait), 25 (handles, transfer right).
+Depended on by: 30 (wait ops), 50 (completion waits), 52 (socket readable events), 65 (services).
 Signatures at the boundary:
 ```text
 fn wait_compare(addr: UserPtr, expected: u64, timeout: u64) -> Result<WaitOutcome, KErr>
 fn wake(addr: UserPtr, count: u32) -> Result<u32, KErr>
 fn event_create(auto: bool) -> Result<Handle, KErr>
 fn event_set(h: Handle) -> Result<(), KErr>
-fn grant_create(frames: &[FrameId], perm: Perm) -> Result<Handle, KErr>
+fn grant_create(as: &AddressSpace, range: VRange, perm: Perm) -> Result<Handle, KErr>
 fn grant_map(h: Handle, at: VAddr) -> Result<(), KErr>
 fn grant_revoke(h: Handle) -> Result<(), KErr>
 ```

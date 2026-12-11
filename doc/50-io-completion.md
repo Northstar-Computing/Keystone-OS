@@ -35,13 +35,19 @@ Sqe         = struct {
 Cqe         = struct { result: ResultWord, user_tag: u64 }
 
 DmaDomain   = struct {            // created and mapped before the controller is enabled;
-                                 // there is no identity mapping window in R1 (R1-R4-16)
+                                 // there is no identity mapping window in R1
     dev:     PciAddr,
     arena:   IovaArena,           // per-device IOVA arena: queues mapped at controller
                                   // init, receive frames at posting, header scratch at
-                                  // ring creation, pinned user buffers per request;
-                                  // removed at ring or device teardown (R1-R2-14)
+                                  // ring creation, per-ring descriptor pools (PRP lists
+                                  // and equivalents) carved at ring creation and
+                                  // pre-registered so the submission fast path performs
+                                  // no per-request map or unmap, pinned user buffers per
+                                  // request; removed at ring or device teardown
+                                  // (R2-R3-6, R2-R2-14)
 }
+PoolCapacityRule: worst case one descriptor entry per pinned page minus one, per
+in-flight request, bounded by ring capacity (R2-R3-6).
 ```
 The double mapping is a registered unsafe operation (THPCS unsafe operation register) with the contract: the alias pair is created only by this component; both mappings are RW, never X; the frame set is pinned for the ring lifetime; no safe borrow spans both aliases. The direct map (15) and the ABI data alias (30) carry the same register style.
 
@@ -59,7 +65,7 @@ Completion path (in the kworker, never in the ISR; R1-R1-5): the ISR dequeues th
 
 Teardown of a process with in-flight I/O (25 step 2): cancel, wait for completions; on timeout, the device reset path per THPCS 14.6 (controller disable, queue deletion, re-enable) before unmapping; the wait is bounded by the reset sequence.
 
-IOMMU: mandatory (01); every device is placed in its own DmaDomain whose arena is mapped before the controller is enabled; devices cannot address any other memory; boot refuses when VT-d is absent (01). All device-visible memory (queues, posted receive frames, header scratch, pinned user buffers) is registered in the owning domain before the device can reference it (R1-R3-8).
+All device-visible memory (queues, posted receive frames, header scratch, per-request descriptor structures including PRP lists, pinned user buffers) is registered in the owning domain before the device can reference it (R1-R3-8, R2-R3-6).
 
 R1 x86-64 DMA paths are cache coherent; the AArch64 port must define its cache maintenance at ownership transitions (THPCS 14.4) (R1-R2-14).
 
@@ -75,7 +81,7 @@ Cost: submission O(n) in batch size, O(1) per entry; completion O(1) per entry p
 7. The sibling-unmap race has a defined outcome: pins own the frame for the device's benefit and the device owns the content until the acknowledgement; the frame is released only after the pin drops, whatever the mapping state (enforcement: audit; stated as the defined behavior, R1-R3-5).
 
 **Integration Points**
-Depends on: 15 (pin, unpin, direct map), 10 (frames), 40 (MSI-X, deferred work), 25 (ring ownership, rights), 60 (event handles, waits), 05 (fences, per-profile doorbell ordering).
+Depends on: 10 (frames), 15 (pin, unpin, direct map), 25 (ring ownership, rights), 40 (MSI-X, deferred work), 60 (event handles, waits), 05 (fences, per-profile doorbell ordering).
 Depended on by: 52 (net ops ride the same rings), 55 (page cache fill and writeback), 30 (entry).
 Signatures at the boundary:
 ```text

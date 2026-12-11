@@ -1,115 +1,108 @@
 # Physical Frame Allocator
 
 **Abstract**
-The frame allocator owns all physical memory after boot. It provides frame allocation and release per NUMA domain, a per-CPU fast path, and accounting. Inputs are allocation requests with order, domain, and flags; outputs are `FrameId` values or typed errors. It consumes the boot memory map and hands frames to every kernel subsystem.
+The frame allocator owns all physical memory after boot. It provides frame allocation and release per NUMA domain, a per-CPU fast path, and accounting. Inputs are allocation requests with order and domain; outputs are `FrameId` values or typed errors. It consumes the boot memory map and hands frames to every kernel subsystem.
 
 **Formal Definitions**
 ```text
 FrameId     = u64                 // frame i covers [i*4096, i*4096+4096)
 Order       = u8                  // 0..=10; block size 4096 << order bytes, max 4 MiB
 DomainId    = u8                  // NUMA domain index, 0..=7
-AllocFlags  = struct {            // dma: restrict to domains intersecting the 4 GiB window;
-                                  // dma is a placement constraint, not a separate pool
-    dma: bool, below4g: bool,
-}
 
 FrameState  = enum { Free, Owned, Magazine(u8 /*cpu*/), Reclaim, Boot }
-// Reclaim is the transient state used by the compare-and-swap free guard
 
-FrameMeta   = struct {            // one entry per frame, initialized at handoff
-    state:    AtomicU8,           // FrameState as tag
-    refc:     AtomicU32,          // the only refcount in the system (single-owner rule)
-    order:    u8,                 // order of the block this frame heads, or 0
+FrameWord   = u64                 // the single atomic word per frame (R2-R2-1):
+                                  // bits 56..63 state tag, bits 0..31 refc, bits 32..55
+                                  // spare, zero. Every transition is a CAS on this word;
+                                  // there is no separate state or refc field.
+
+FrameMeta   = struct {
+    word:     AtomicU64,           // FrameWord
+    order:    u8,                  // order of the block this frame heads, or 0
     domain:   DomainId,
+    head_of:  Option<FrameId>,     // set on sub-frames of an owned split block: the
+                                   // head frame owns the block; refc on the head counts
+                                   // live sub-mappings (R2-R2-11)
 }
 
 BuddySpan  = struct {             // buddy-managed span: 4 MiB aligned, 2^k frames
-    base:     FrameId,            // base % 1024 == 0
-    count:    FrameId,            // power of two frames
+    base:     FrameId,             // base % 1024 == 0
+    count:    FrameId,             // power of two frames
 }
-
 EdgePool    = struct {            // non-coalescing order-0 pool for span remainders
     frames:   FreeList,
 }
-
 Domain      = struct {
-    spans:    Vec<BuddySpan>,     // from 70 handoff: each UEFI region split into
-                                  // 4 MiB-aligned cores plus remainders
-    edges:    Vec<EdgePool>,      // remainders, never coalesced
-    buddy:    Buddy,              // per-order free lists over all spans of this domain
-    live:     AtomicI64,          // owned frames, updated outside the domain lock
-                                  // with an atomic increment on alloc, decrement on free
-    mags:     [PerCpuMag; NCPUS], // per-CPU frame cache, capacity 32
+    spans:    Vec<BuddySpan>,
+    edges:    Vec<EdgePool>,       // remainders, never coalesced
+    buddy:    Buddy,
+    live:     AtomicI64,           // owned frames, atomic updates outside the domain lock
+    mags:     [PerCpuMag; NCPUS],  // per-CPU frame cache, capacity 32
 }
-
 Buddy       = struct {
     free:     [FreeList; 11],
     free_count: [AtomicI64; 11],
 }
-
 PerCpuMag   = struct {
-    frames:   [FrameId; 32],      // LIFO, local to one CPU
-    len:      u8,                 // 0..=32
+    frames:   [FrameId; 32],       // LIFO, local to one CPU
+    len:      u8,
 }
-
 DomainStats = struct {            // updated under the domain lock
-    largest_free: [u8; 11],       // largest free block per order
+    largest_free: [u8; 11],
     free_count:   [i64; 11],
-    mags_held:    i64,            // frames currently in magazines of this domain
-    frag_ratio:   u64,            // 1 - (largest_free_bytes / total_free_bytes), Q16
+    mags_held:    i64,
+    frag_ratio:   u64,             // 1 - (largest_free_bytes / total_free_bytes), Q16
 }
 ```
-State transition table (all transitions atomic; ordering listed per transition):
+Transition table (all transitions are single CAS operations on FrameWord; R2-R2-1):
 
 | From | To | Guard | Ordering |
 |---|---|---|---|
-| Free | Magazine | domain lock held at refill | release on unlock |
-| Magazine | Owned | pop with preemption disabled | Acquire on state read, state store before return |
-| Owned | Reclaim | compare-and-swap on free | Acquire on CAS |
-| Reclaim | Free or Magazine | CAS winner completes free | release on list insert |
-| Owned | Owned | retain: fetch_add refc | Acquire on state check |
-| Owned | Owned | drop_ref: fetch_sub refc; zero performs the release under the domain lock | release at domain unlock |
-| Boot | any | never; boot frames are not allocatable | none |
-
-A magazine pop performs the same Owned transition and refc=0 write as the buddy path before the frame is returned (R1-R2-18).
+| (Free, 0) | (Magazine, 0) | domain lock held at refill | release on unlock |
+| (Magazine, 0) | (Owned, 0) | pop with preemption disabled | Acquire on the CAS |
+| (Owned, n) | (Owned, n+1) | retain: single CAS | Acquire on the CAS |
+| (Owned, n) | (Owned, n-1) | drop_ref: single CAS; at zero the releasing CPU completes the free under the domain lock; a checked subtraction at refc 0 returns KErr::Invalid | release at domain unlock |
+| (Owned, 0) | (Reclaim, 0) | free: single CAS; a concurrent duplicate free fails the CAS and returns KErr::Invalid | Acquire on the CAS |
+| (Reclaim, 0) | (Free or Magazine, 0) | CAS winner completes free | release on list insert |
+| (Boot, any) | any | never; boot frames are not allocatable | none |
 
 **Algorithm**
-`alloc(order, domain, flags) -> Result<FrameId, KErr>`:
-1. If order is 0 and the current CPU magazine for the domain is non-empty, pop with preemption disabled on that CPU; write state Owned, refc 0; update `live` with an atomic increment. Cost O(1), no locks.
-2. If the magazine is empty, refill up to 32 frames from the domain buddy under the domain lock; split higher-order blocks as needed; release the lock before returning.
-3. Buddy allocation: find the smallest order `o >= order` with a non-empty list, remove the head, split down; mark Owned, refc 0, before the pointer is returned. Buddy arithmetic is the XOR of the block base frame number by `(1 << order) << 12` bits; every computed buddy is checked in-domain (`FrameMeta[buddy].domain == this domain` and buddy inside a span of this domain) before any coalesce or split (R1-R2-2).
+`alloc(order, domain) -> Result<FrameId, KErr>`:
+1. If order is 0 and the magazine for the domain is non-empty, pop with preemption disabled; CAS the word from (Magazine, 0) to (Owned, 0); update live with an atomic increment. Cost O(1), no locks.
+2. If the magazine is empty, refill up to 32 frames under the domain lock from the buddy, folding edge-pool frames into the magazine when the buddy is empty at order 0 (R2-R2-10); release the lock before returning.
+3. Buddy allocation: find the smallest order `o >= order` with a non-empty list, remove the head, split down; CAS the returned head from (Free, 0) to (Owned, 0) before the frame is returned. Buddy arithmetic in frame units (R2-R2-4): buddy = head ^ (1 << order); the computed buddy is checked in-domain (`FrameMeta[buddy].domain == this domain` and buddy inside a span of this domain) before any coalesce or split.
 4. Any failure returns Err with no state mutation (transactionality; verified in 92 row VP-10-1).
 
 `free(frame, order)`:
-1. Look up FrameMeta. If state is not Owned or order mismatches, return `Err(KErr::Invalid)`; this is the double-free and wrong-order guard.
-2. Compare-and-swap Owned to Reclaim; a concurrent duplicate free fails the CAS atomically and returns `Err(KErr::Invalid)` (R1-R2-3).
-3. If refc is above zero after the CAS (a concurrent retain raced), revert to Owned and return `Err(KErr::Busy)`; the caller retries or defers.
-4. Insert into the magazine if order is 0 and space exists; otherwise coalesce upward under the domain lock while the in-domain buddy is Free at the same order.
+1. Look up FrameMeta; CAS the word from (Owned, 0) to (Reclaim, 0). A mismatched state or order returns `Err(KErr::Invalid)`; this is the double-free and wrong-order guard, and the CAS makes it atomic against concurrent duplicate frees.
+2. The CAS winner inserts into the magazine if order is 0 and space exists (with preemption disabled on the owning CPU; R2-R2-13), into the edge pool if the frame came from an edge pool and the magazine is full, or coalesces upward under the domain lock while the in-domain buddy is Free at the same order.
+3. `drop_ref(frame)`: CAS from (Owned, n) to (Owned, n-1); at zero the releasing CPU completes the free path.
 
-Worst case is O(max_order) = O(11) through the buddy path; the magazine path is O(1). Space is O(max_phys/4 KiB) for FrameMeta plus O(64 * 32) frames in magazines.
+All magazine accesses (pop, insert, refill write) run with preemption disabled on the owning CPU (R2-R2-13).
 
-Quiescence for the accounting identity (invariant 4): observed under the domain lock, or when all CPUs of the domain are at a safe point (20); the identity includes magazines: `total = free lists + magazine contents + owned` (R1-R2-19).
+Quiescence for the accounting identity (invariant 6): observed under the domain lock, or when all CPUs of the domain have advanced quiesce_gen (05) since observation began. The identity: `total = free lists + edge pools + magazines + owned` (R2-R2-10).
+
+Worst case is O(max_order) through the buddy path; the magazine path is O(1). Space is O(max_phys/4 KiB) for FrameMeta plus O(64 * 32) frames in magazines.
 
 **Invariants**
-1. A frame is in exactly one of: a free list, an edge pool, a magazine, the Owned state, or Boot (enforcement: panic; checked by 92 row VP-10-2).
-2. No frame appears in two free lists; consecutive in-domain free blocks at the same order are merged before insertion completes (enforcement: construction-enforced, verified in 92 row VP-10-2).
-3. The dma flag restricts placement to domains intersecting the 4 GiB window; `below4g` requests that cannot be satisfied return `KErr::NoMem` rather than blocking (enforcement: error).
-4. A failed alloc leaves all counters, lists, magazines, and metadata unchanged (enforcement: error; verified in 92 row VP-10-1).
-5. Frames marked Boot are never returned by alloc; the boot allocator is retired before the first task-context allocation and later use panics (enforcement: panic).
-6. The accounting identity `total = free + magazines + owned` holds at every quiescent point as defined above (enforcement: audit; checked by 92 row VP-10-3).
+1. A frame is in exactly one of: a free list, an edge pool, a magazine, the Owned state, or Boot (enforcement: panic; 92 row VP-10-2).
+2. No frame appears in two free lists; in-domain free blocks at the same order are merged before insertion completes (enforcement: Construct, verified by 92 row VP-10-2).
+3. A failed alloc leaves all counters, lists, pools, magazines, and metadata unchanged (enforcement: error; 92 row VP-10-1).
+4. Frames marked Boot are never returned by alloc; the boot allocator is retired before the first task-context allocation and later use panics. Boot-region retention: boot services code, boot services data, and loader data are marked Boot at handoff until the owning device is reset and its DmaDomain attached (70's quiescence step), then released (R2-R4-3) (enforcement: panic).
+5. The accounting identity `total = free + edges + magazines + owned` holds at every quiescent point (enforcement: audit; 92 row VP-10-3).
+6. For a split huge block, the head frame owns the block: every sub-page retain and drop routes to the head's FrameMeta, and the head is freed only when the last sub-mapping drops (enforcement: Construct, verified by 92 row VP-10-5) (R2-R2-11).
 
 **Integration Points**
-Depends on: 70 (memory map, handoff, FrameMeta initialization: Free for handed-over frames, Boot for retained), 05 (per-CPU areas), 20 (safe points define quiescence).
-Depended on by: 15 (alloc, free, retain, drop_ref), 50 (DMA pin frames), 55 (page cache frames), 25 (frame quotas), 52 (receive frames), 60 (grant object references).
-Depended on by mirror: 15, 25, 50, 52, 55, 60 list 10 in their Depends on.
+Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).
+Depended on by: 15 (alloc, free, retain, drop_ref), 25 (frame quotas, charged counter), 50 (pin frames), 52 (receive frames), 55 (page cache frames), 60 (grant references via retain).
 Signatures at the boundary:
 ```text
-fn alloc(order: u8, dom: DomainId, f: AllocFlags) -> Result<FrameId, KErr>
+fn alloc(order: u8, dom: DomainId) -> Result<FrameId, KErr>
 fn free(frame: FrameId, order: u8) -> Result<(), KErr>
-fn retain(frame: FrameId) -> Result<(), KErr>      // refc += 1, requires Owned
-fn drop_ref(frame: FrameId) -> Result<(), KErr>    // refc -= 1; frees at zero
+fn retain(frame: FrameId) -> Result<(), KErr>
+fn drop_ref(frame: FrameId) -> Result<(), KErr>
 fn stats(dom: DomainId) -> DomainStats
 ```
 
 **Known Limitations**
-No compaction or migration; fragmentation control is: none in R1, bounded by the 4 MiB maximum order and the absence of compaction; `frag_ratio` in DomainStats makes the degradation observable (THPCS 10.5). Contiguous allocations above 4 MiB are not supported. Magazine refill batch 32 is fixed. FrameMeta false sharing is an open measurement: the investigation is recorded in 91 (row INV-FS-1) with a trigger at first hardware qualification.
+No compaction or migration; fragmentation control is: none in R1, bounded by the 4 MiB maximum order and the absence of compaction; frag_ratio makes the degradation observable (THPCS 10.5). Contiguous allocations above 4 MiB are not supported. Magazine refill batch 32 is fixed. FrameMeta false sharing is an open measurement: recorded in 91 (INV-FS-1), trigger at first hardware qualification. There are no dma or below4g flags: with a mandatory IOMMU (01) no consumer needs below-4-GiB physical placement (R2-R2-15).

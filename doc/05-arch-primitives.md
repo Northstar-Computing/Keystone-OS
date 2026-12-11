@@ -1,7 +1,7 @@
 # Architecture Primitives
 
 **Abstract**
-This component owns the per-CPU areas, atomics and barriers, inter-processor interrupts, TLB operations, the context-switch core, and the entry trampolines for interrupts and system calls. Inputs are requests from L1 and L2 components. Outputs are the completed primitive operations and, for shootdowns, acknowledgment state.
+This component owns the per-CPU areas, atomics and barriers, inter-processor interrupts, TLB operations, the address-space switch, the context-switch core, the entry trampolines with their descriptor tables and MSRs, and the NMI discovery path. Inputs are requests from L1 and L2 components. Outputs are the completed primitive operations and, for shootdowns, acknowledgment state.
 
 **Formal Definitions**
 ```text
@@ -10,53 +10,76 @@ PerCpu = struct {
     cpu:       CpuId,
     current:   AtomicU64,          // current TaskId, published before interrupts on entry
     kstack:    *u8,                // per-CPU kernel stack top, 16 KiB, guard page below
-    ist_stack: *u8,               // interrupt stack, 8 KiB (IST1)
-    nmi_stack: *u8,               // NMI stack, 4 KiB (IST2)
-    df_stack:  *u8,               // double-fault stack, 4 KiB (IST3)
-    entry_depth: AtomicU32,       // NMI-in-entry tolerance flag (R1-R3-2)
-    quiesce_gen: AtomicU64,       // incremented at every safe point and schedule (20)
+    ist_stack: *u8,               // interrupt stack, 8 KiB (IST1), guard page below
+    nmi_stack: *u8,               // NMI stack, 4 KiB (IST2), guard page below
+    df_stack:  *u8,               // double-fault stack, 4 KiB (IST3), guard page below
+    entry_depth: AtomicU32,       // NMI-in-entry tolerance flag
+    quiesce_gen: AtomicU64,       // incremented at every safe point and schedule (20);
+                                  // read by 10's accounting and by revocation waiters;
+                                  // NMI handlers read it, never increment it
+    pending:   AtomicU32,         // bit 0: dwork_pending (set by 40's ISR, consumed at the
+                                  // interrupt-return safe point); bit 1: need_resched
+}
+
+Gdt   = [SegmentDesc; 5]          // null, ring-0 code, ring-0 data, ring-3 code (unused
+                                  // in R1), ring-3 data (unused in R1)
+Tss   = struct {                   // one per CPU; holds IST1 to IST3
+    ist: [*u8; 3], rsp0: *u8,
+}
+MsrSet = struct {                  // programmed at bring-up; owner of the values
+    star:     u64,                 // sysret selector layout: ring-0 and ring-3 selectors
+    lstar:    u64,                 // syscall stub address (30)
+    sfmask:   u64,                 // FMASK: IF, DF, AC cleared on entry
+    kgsbase:  u64,                 // KERNEL_GS_BASE: holds the interrupted context's
+                                  // user GS base while in the kernel; at task switch it
+                                  // holds the incoming task's user GS base
 }
 
 BatchDesc = struct {              // shootdown batch, reference-counted
     range:    VRange,
     full_as:  bool,               // above the 64-page threshold: single PCID flush
-    pcid:     u16,                // target AS PCID
+    pcid:     u16,
     ack:      AtomicU32,          // remaining acknowledgements
 }
-
 AckState  = enum { Done, Pending, Failed }
-CpuBitmap = u64                  // bit per CPU, 0..63
+CpuBitmap = u64                   // bit per CPU, 0..63
 ```
-
 Per-profile ordering contract: KS-A (x86-64 TSO) release stores are ordered and plain loads are ordered; KS-B requires acquire loads at consumers and a release barrier before device doorbell stores. Every ordering claim in an L1 or L2 document names its profile through these primitive names.
 
 **Algorithm**
-`ipi_shootdown(cpus, batch)`: for each target CPU in the bitmap, send the shootdown vector carrying a pointer to the shared BatchDesc; the receiving CPU applies INVPCID by PCID (or a full flush when `full_as`), decrements `ack` with a release store, and returns from the IPI; the initiator waits without holding any other lock and returns Done when `ack` reaches zero. A BatchDesc above the 64-page threshold sets `full_as`, so each target performs one PCID flush instead of per-page invalidation. Cost: O(k) in target CPUs, O(1) per target, space O(1) per batch.
+`ipi_shootdown(cpus, batch)`: a self-targeted batch is applied synchronously on the initiator before the wait begins, with the initiator's acknowledgement counted before waiting (R2-R1-5). For each remaining target CPU, send the shootdown vector carrying a pointer to the shared BatchDesc; the receiving CPU applies INVPCID by PCID (or a full flush when full_as), decrements ack with a release store, and returns from the IPI. The initiator waits with interrupts enabled, holding no other lock, and returns Done when ack reaches zero. Cost O(k) in targets, O(1) per target, space O(1) per batch.
 
-`context_switch_core(cur, next)`: the outgoing task is marked on-CPU (not wakeable, not on any runqueue) until its context save completes; the save is XSAVEOPT for vector state sized from the boot CPU, then callee-saved GPRs; the subsequent publication (enqueue or rq lock handoff, 20) is the release point; the acquiring CPU's access to the saved context is ordered by the corresponding acquire (THPCS 16.4). The register-switch portion runs with interrupts disabled; interrupts are re-enabled after the switch (20 invariant 6).
+`as_switch(next)`: KS-A loads CR3 with the target PCID; the NOFLUSH bit is set only when switching to an AS whose PCID has not been stolen or flushed since this CPU last ran it; otherwise the load flushes. KS-B loads TTBR0 with the ASID and the equivalent rule (R2-R3-9). Cost O(1).
 
-`tlb_invalidate_local(range)`: applies only when the current AS is the target AS; cross-address-space operations go through `ipi_shootdown`, since `invlpg` affects only the invoking CPU's current PCID context (R1-R1-8).
+`context_switch_core(cur, next)`: infallible, `() -> ()`; the caller validates next (AS valid, ctx mapped) before entry, per the privileged-operation register. Sequence: with interrupts disabled, take the AS lock, set the incoming AS cpus bit, check flush_pending (flush if set), release the AS lock; save the outgoing context (XSAVEOPT for vector state sized from the boot CPU, callee-saved GPRs, the outgoing task's user GS base into its TaskCtx); load the incoming task's user GS base into KERNEL_GS_BASE; perform as_switch when the AS differs; restore the incoming context. The outgoing task is on_cpu and not wakeable until its ctx save completes; the subsequent enqueue or rq lock handoff is the release publication (THPCS 16.4). The switch portion runs with interrupts disabled; interrupts are re-enabled after (20 invariant 6) (R2-R2-5, R2-R1-15).
 
-Entry trampolines (syscall and interrupt) are defined normatively in 30 and 40; this component owns the per-CPU state they publish and the IST assignments above.
+NMI discovery path (R2-R3-4): the NMI stub runs on IST2 (no GS required), reads the CPU id from the x2APIC ID MSR (MSR 0x802, no GS required), and reaches a fixed per-CPU pointer table through RIP-relative addressing from the stub; only then reads entry_depth and performs swapgs if and only if the interrupted context was in ring 3 with an unswapped GS. 30 step 6 and 40's NMI paragraph reference this mechanism.
+
+Entry trampolines: the syscall trampoline is defined normatively in 30 (entry and exit swapgs per its steps 1 and 5, MSRs per MsrSet); the interrupt trampoline is defined normatively in 40 (ring test from the saved frame, swapgs on ring-3 origin and before iretq to ring 3, no swapgs for kernel-origin interrupts) (R2-R3-3). The Gdt and Tss are installed per CPU at bring-up by 70; the IDT is loaded at bring-up with the vector table of 40.
+
+Complexity: all primitives O(1) except ipi_shootdown O(k) in targets. Space: fixed per-CPU structures, O(64).
 
 **Invariants**
 1. PerCpu.current is published before interrupts are enabled on any entry path (enforcement: panic, checked by the entry-audit checklist).
-2. A BatchDesc is alive until ack reaches zero; it is never reused while pending (enforcement: construction-enforced by the reference count, verified in 92 row VP-05-2).
-3. The context-save publication establishes happens-before for every later reader of TaskCtx (enforcement: construction-enforced, verified in 92 row VP-05-3).
-4. IST stacks have guard pages below them and are never used by task context (enforcement: panic on the guard page).
+2. A BatchDesc is alive until ack reaches zero; never reused while pending (enforcement: Construct, verified by 92 row VP-05-2).
+3. The ctx-save publication establishes happens-before for every later reader of TaskCtx (enforcement: Construct, verified by 92 row VP-05-3).
+4. IST stacks have guard pages below them and are never used by task context (enforcement: panic).
+5. KERNEL_GS_BASE always holds the user GS base of the context that will next run in ring 3 (enforcement: Construct, verified by 92 row VP-05-4).
+6. The flush_pending handshake happens under the AS lock inside the switch; the initiator sets the flag under the AS lock before its first bitmap read (enforcement: Construct, verified by 92 row VP-15-3).
 
 **Integration Points**
-Depends on: 70 (bring-up: per-CPU allocation, IST setup).
-Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, BatchDesc), 20 (context_switch_core, ipi_resched, per-CPU areas, quiesce_gen), 30 (entry trampoline state), 40 (ipi vector allocation, entry_depth), 50 and 52 (fence_release, fence_acquire, per-profile doorbell ordering).
+Depends on: none (consumes Handoff data from 70 at bring-up; handoff-data class, 00).
+Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, as_switch, fences), 20 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 30 (trampoline state, MsrSet), 40 (vectors, entry_depth, per-Cpu), 50 (fences, per-profile doorbell ordering), 52 (doorbell ordering).
 Signatures at the boundary:
 ```text
 fn ipi_resched(cpu: CpuId) -> Result<(), KErr>
 fn ipi_shootdown(cpus: CpuBitmap, batch: &BatchDesc) -> Result<AckState, KErr>
 fn tlb_invalidate_local(r: VRange) -> Result<(), KErr>
+fn as_switch(next: &AddressSpace) -> Result<(), KErr>
 fn fence_release() -> (); fn fence_acquire() -> ()
-fn context_switch_core(cur: &mut TaskCtx, next: &TaskCtx) -> Result<(), KErr>
+fn context_switch_core(cur: &mut TaskCtx, next: &TaskCtx) -> ()
 fn percpu(cpu: CpuId) -> Result<&PerCpu, KErr>
 ```
 
 **Known Limitations**
-One shootdown vector and one reschedule vector exist; vector allocation is fixed at boot. BatchDesc payload is a pointer, so at most one outstanding batch per initiator is supported in R1; concurrent initiators queue by the per-CPU batch lock. The XSAVE area is sized from the boot CPU; heterogeneous XSAVE component sets are out of scope for the declared target (single-CPU-model requirement recorded in 01).
+One shootdown vector and one reschedule vector; vector allocation is fixed at boot. BatchDesc payload is a pointer; at most one outstanding batch per initiator, concurrent initiators queue by the per-CPU batch lock. The XSAVE area is sized from the boot CPU; heterogeneous XSAVE component sets are out of scope for the declared target (single-CPU-model requirement recorded in 01). User-mode GS is unspecified in R1: there is no user GS API in the syscall set (30); the kernel preserves whatever user value the task had in TaskCtx (R2-R3-1).
