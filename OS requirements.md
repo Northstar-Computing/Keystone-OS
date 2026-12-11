@@ -1,4 +1,4 @@
-# Windows-Class Operating System: Complete Product Inventory
+Complete Product Inventory
 
 > **Scope:** This is a practical component map for a full, general-purpose desktop operating system in the same broad product category as Microsoft Windows. It covers the kernel, drivers, user-space platform, desktop experience, application ecosystem, security, administration, compatibility, servicing, and the engineering operation required to ship and maintain the product.
 >
