@@ -6,12 +6,22 @@ This protocol owns the iteration process for the design documents in `doc/`. Inp
 **Formal Definitions**
 ```text
 Severity     = enum {
-    Critical,   // violates a MUST, breaks a correctness or security claim, or is technically unsound
-    High,       // violates a SHOULD without recorded justification, or a claim is not defensible
-    Medium,     // a gap or ambiguity that blocks implementation
-    Low,        // editorial or clarity
+    Critical,   // high impact, likely: violates a MUST, breaks a correctness or security
+                // claim, or is technically unsound
+    High,       // high impact, possible, or medium impact, likely: violates a SHOULD
+                // without recorded justification, or a claim is not defensible
+    Medium,     // medium impact, possible: a gap or ambiguity that blocks implementation
+    Low,        // any impact, unlikely: editorial or clarity
     Info,       // observation, no action required
 }
+// Likelihood axis (THPCS 52.1): within equal impact, likelihood separates High
+// (possible) from Medium (possible but requiring more preconditions) and Low
+// (unlikely). The classes above carry the axis inline; this is the documented
+// classification rule for design review.
+
+EnfClass     = enum { Panic, Error, Construct, Audit }   // enforcement classes for
+                // invariants, shared with 91; every Invariants section annotates
+                // its items with one class (doc standards 3.5)
 
 Finding      = struct {
     id:        FindingId,          // R<round>-<reviewer>-<n>, unique forever
@@ -45,7 +55,11 @@ One round:
 4. The spec owner writes a disposition for every finding and patches the spec. Dispositions with Rejected carry a technical justification in the round record.
 5. The patched revision is committed and the next round begins against it.
 
-Freeze rule: a round that produces zero Critical and zero High findings ends with `outcome: Frozen`. The next and final round is verification-only: reviewers confirm each previous finding's disposition is real in the text, and no new findings are raised beyond Low or Info. The freeze record lists all open findings and their severities.
+Freeze rule: a round that produces zero Critical and zero High findings ends with `outcome: Frozen`. The next and final round is verification-only: reviewers confirm each previous finding's disposition is real in the text, and no new findings are raised beyond Low or Info.
+
+Verification-round exit rule (R1-R5-24): a verification-round finding above Info, or a disposition found not applied, reopens a full round with `outcome: Continue`; the reopened round follows the normal algorithm. A revision may freeze only with zero open Critical and zero open High findings. An open finding is one whose disposition is Rejected, or Applied with a recorded follow-up. The freeze record lists open Medium and Low findings with owners.
+
+Implementation-phase classification (THPCS 52.1, R1-R5-25): when implementation begins, audit findings use the same severity ladder and likelihood axis, applied to code artifacts; Construct-class obligations map to the verification plan rows (92); enforcement-class violations map to Low or Medium by impact. This extension lives here so the design ladder is not silently reused outside its scope.
 
 Reviewer domains and their primary standard surface:
 1. R1 Scheduling and execution contexts: THPCS Parts IV and XII; documents 20, 40, and the scheduling portions of 15.
@@ -67,4 +81,6 @@ Depended on by: the release process (design freeze is a gate for implementation 
 Signatures at the boundary: none; this protocol operates on documents only.
 
 **Known Limitations**
-The protocol reviews design documents; it does not review code, which does not exist yet. Rounds are sequential; there is no partial review of a subset of documents. The protocol has no authority over the standards; a finding that requires changing a standard is recorded as Info with a recommendation to the standards owner.
+The protocol reviews design documents; it does not review code, which does not exist yet. Rounds are sequential; there is no partial review of a subset of documents. The protocol has no authority over the standards; a finding that requires changing a standard is recorded as Info with a recommendation to the standards owner (two such findings exist from round 1: R1-R4-22 and R1-R5-27).
+
+Algorithm complexity: not applicable (process document; the round loop is the algorithm and each round is bounded by the document set, O(pages) in review reading).

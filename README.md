@@ -1,13 +1,15 @@
-### keystone OS
-is made ONLY by the tether programming language, ATP, SMT, AND ITP solvers.
+### Keystone OS
+
+Keystone OS is implemented only in the Tether programming language (Tether compiler, pinned revision 38641c00825f3eca484f920729c60fb377e63cc9d61602114cc2398c723137c6, 2026-12-07). Verification uses automated theorem proving, SMT solving per CEP-SMT-01, and interactive theorem proving per the THPCS verification architecture.
 
 https://github.com/axiomzero2/tether-compiler
 
 ### Status
 
-Design phase. The component specifications live in `doc/`. Revision history and
-adversarial review records live in `reviews/`. The review protocol is
-`doc/95-review-protocol.md`.
+Design phase, revision 2. Component specifications live in `doc/`. Revision
+history and adversarial review records live in `reviews/`. The review protocol
+is `doc/95-review-protocol.md`. R1 is an engineering milestone: a
+single-operator, multi-process, capability-isolated text-console system.
 
 ### Standards
 
@@ -20,7 +22,9 @@ adversarial review records live in `reviews/`. The review protocol is
 
 | Document | Component |
 |---|---|
-| `doc/00-architecture.md` | System architecture, targets, coverage |
+| `doc/00-architecture.md` | System architecture and layering |
+| `doc/01-scope.md` | Scope, targets, milestones, coverage |
+| `doc/05-arch-primitives.md` | Architecture primitives (L0) |
 | `doc/10-frame-allocator.md` | Physical frame allocator |
 | `doc/15-virtual-memory.md` | Virtual memory manager |
 | `doc/20-scheduler.md` | Scheduler |
@@ -31,13 +35,18 @@ adversarial review records live in `reviews/`. The review protocol is
 | `doc/52-network-stack.md` | Network stack |
 | `doc/55-filesystem.md` | KS-FS filesystem |
 | `doc/60-ipc-sync.md` | IPC and synchronization |
-| `doc/70-boot.md` | Boot chain |
+| `doc/65-user-space.md` | Init, console, shell, services, structured log |
+| `doc/70-boot.md` | Boot chain and installation |
 | `doc/80-security.md` | Security baseline |
 | `doc/90-performance-contracts.md` | Performance contract register |
+| `doc/91-test-qualification.md` | Test and qualification infrastructure |
+| `doc/92-verification-plan.md` | Verification plan and dependency register |
 | `doc/95-review-protocol.md` | Design review protocol |
 
 ### Scope
 
-R1 is a multi-user text-console system: SMP, virtual memory, signed process
-images, NVMe storage, KS-FS, wired Ethernet, and the security baseline.
-Graphical desktop, audio, WiFi, and removable media are later milestones.
+R1 is a single-operator, multi-process, capability-isolated text-console system:
+full SMP, virtual memory, signed process images, NVMe storage, KS-FS, wired
+Ethernet, and the security baseline. Graphics, audio, WiFi, removable media,
+accounts, and updates are later milestones; see `doc/01-scope.md` for the full
+coverage table. License: Apache 2.0 (see `LICENSE`).

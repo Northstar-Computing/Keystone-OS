@@ -1,71 +1,66 @@
 # Keystone System Architecture
 
 **Abstract**
-This document defines the decomposition of the Keystone operating system into components, the layering rules between them, the declared hardware targets, the release milestones, and the policy that governs performance claims. It is the entry point to the component documents in `doc/`. It consumes the project standards (THPCS-STD-001, CEP-SMT-01, the documentation standard, the product inventory) and produces the component map and the milestone plan used by every other document in this directory.
+This document defines the component decomposition of the Keystone operating system, the layering rules between components, the shared identifier and boundary types used by all component documents, and the component map. Scope, hardware targets, milestones, and product coverage live in `01-scope.md`. This is the entry point to the component documents in `doc/`.
 
 **Formal Definitions**
-A component is a unit with a documented responsibility, a public interface, and a single owning module. The system layering is a strict order over components:
+The system layering is a strict order over components:
 
 ```text
-L0 arch        : paging entry, context switch, atomic and barrier primitives, per-CPU areas
-L1 kernel core : frame allocator, virtual memory, scheduler, process, interrupt and time
-L2 io          : completion rings, NVMe, network stack, filesystem, IPC
-L3 user        : init, services, shell, applications
+L0 arch        : arch primitives (05): per-CPU areas, atomics and barriers, IPI,
+                 TLB operations, context-switch core, entry trampolines
+L1 kernel core : frame allocator (10), virtual memory (15), scheduler (20),
+                 process (25), interrupt and time (40)
+L2 io and abi  : syscall ABI (30), io completion (50), network (52),
+                 filesystem (55), ipc (60)
+L3 user        : init, console, shell, service manager, structured log (65)
+cross-cutting  : boot (70), security policy (80), and the registers:
+                 performance (90), test (91), verification (92), review (95)
 ```
 
-Core identifier types used across all components:
+The L0 primitives carry all target-specific mechanisms; L1 and L2 documents reference them by name only (`tlb_invalidate_local`, `tlb_shootdown_batch`, `fence_release`, `fence_acquire`, `ipi_resched`, `ipi_shootdown`, `syscall_entry`, `syscall_exit`, `timer_reprogram`). Ordering claims in L1 and L2 documents name their target profile; on KS-A (x86-64 TSO) release stores suffice and plain loads are ordered, on KS-B consumers require acquire loads and a barrier precedes every device doorbell store.
+
+Shared identifier and boundary types (single owner per type; all other documents reference, never redefine):
 
 ```text
-CpuId    = u8    // domain 0..63, R1 maximum 64 CPUs
-FrameId  = u64   // physical frame number, domain 0..=MAX_PHYS/4096
-TaskId   = u64   // monotonic, never reused within a boot
-Handle   = u64   // (index:u32, generation:u32); generation is monotonic per slot
-PciAddr  = u16   // (bus:8, device:5, function:3)
-KErr     = enum { Fault, Invalid, Busy, NoMem, NoEnt, Perm, TimeOut, Again, ... }
+CpuId    = u8     // 0..63, R1 maximum 64 CPUs (owner: this document)
+FrameId  = u64    // physical frame number (owner: this document)
+TaskId   = u64    // monotonic, never reused within a boot (owner: this document)
+Handle   = u64    // (index:u16, gen:u48); gen monotonic per slot, slot retired at gen 2^31 (owner: 25)
+PciAddr  = u16    // (bus:8, device:5, function:3) (owner: this document)
+VRange   = struct { base: VAddr, pages: u64 }     // page-aligned (owner: 15)
+TimerId  = u64    // monotonic (owner: 40)
+BatchDesc = struct { range: VRange, full_as: bool, pcid: u16, ack: AtomicU32 } // (owner: 05)
+FileId   = u64    // KS-FS inode id (owner: 55)
+GrantId  = u64    // monotonic (owner: 60)
+EventId  = u64    // monotonic (owner: 60)
+RingId   = u64    // monotonic (owner: 50)
+SockId   = u64    // monotonic (owner: 52)
+VolId    = u64    // monotonic (owner: 55)
+TaskConfig / TaskParam / WakeFlags  // (owner: 20)
+KErr     = enum { Fault, Invalid, Busy, NoMem, NoEnt, Perm, TimeOut, Again, ... } // frozen at R1
 ```
 
-Declared target matrix (THPCS Appendix K format). Unknown entries remain Unknown until measured; they are never guessed:
+KEF is the signed executable container format defined in 25. KIF is the kernel variant of KEF: the same container grammar with the kernel section set; both are defined by the format table in 25. ksboot is the signed UEFI application defined in 70.
 
-| Target ID | CPU | Microarch | ABI | ISA baseline | Extensions | Memory | Status |
-|---|---|---|---|---|---|---|---|
-| KS-A | Unknown | Unknown | SysV-like, Tether | x86-64-v2 | AVX2, BMI2 (runtime dispatch) | DDR, 2 GiB floor | Pending |
-| KS-B | Unknown | Unknown | AAPCS64, Tether | AArch64 v8.4 | LSE, SVE (runtime dispatch) | DDR, 2 GiB floor | Deferred |
-
-Release milestones: R1 (this design) is a multi-user text-console system: full SMP, virtual memory, signed process images, NVMe storage, KS-FS, wired Ethernet, and the security baseline. R2 adds removable media, USB class devices, and power management. R3 adds the graphical desktop, audio, and WiFi. A POSIX compatibility environment is a non-goal for R1 and is tracked as optional per the product inventory section 39.
+Signatures at the boundary: none (policy document).
 
 **Algorithm**
-System bring-up order (details in `70-boot.md`): firmware handoff, boot allocator, ACPI parse, SMP bring-up, NUMA domain construction, frame allocator handoff, kernel services, init spawn. Dispatch flow for a synchronous syscall: entry (`30-syscall-abi.md`), validation, component call, result encoding, return. Dispatch flow for device completion: interrupt (`40-interrupt-time.md`), deferred bucket, completion ring publication (`50-io-completion.md`), wake.
+System bring-up order is defined in 70 and derived from the component dependency graph; it is sequential over the component set, O(n) in the number of components, O(1) space beyond the fixed per-component structures. Dispatch flows: synchronous syscall entry (30) validates, calls an L2 handler, and returns; device completion interrupt (40) posts deferred work, the per-CPU worker task (20) processes it and publishes completions (50), then wakes waiters (60).
 
 **Invariants**
-1. Dependencies point strictly downward in the layering. An L2 component never calls an L3 component; an L1 component never calls an L2 component.
-2. Every component document in `doc/` follows the seven-section structure of the documentation standard.
-3. Every performance-critical component has a row in the performance contract register (`90-performance-contracts.md`) before it is implemented.
-4. Every resource has one owner, a defined lifetime, and a defined reclamation condition (THPCS section 4.1).
-5. No mapping is simultaneously writable and executable (THPCS section 11.2).
-6. Claims of speed appear only as contract rows in the register; no component document contains an unmeasured performance number presented as fact.
+1. Dependencies point strictly downward in the layering. Cross-cutting documents (70, 80, 90 to 95) depend on component documents but no component document depends on them. Enforcement: panic (the build-time layer check rejects an illegal edge).
+2. Every component document follows the seven-section structure of the documentation standard. Enforcement: panic (the documentation pipeline fails the build on a missing or out-of-order section).
+3. Every performance-critical component has a row in the register (90) before implementation. The criticality criterion: a component is performance-critical when it sits on the path of any registered latency or throughput objective; the criterion is applied by 90 at contract-add time. Enforcement: error (the release gate refuses to fund implementation of a component without its rows).
+4. Every resource has one owner, a defined lifetime, and a defined reclamation condition (THPCS 4.1). Enforcement: audit (recorded per component in its Invariants with its own class).
+5. No mapping is simultaneously writable and executable (THPCS 11.2), checked at every mapping path: mmap, mprotect, image load, grant_map. Enforcement: error (KErr::Perm) at each path.
+6. No performance number appears in any document as an achieved result; achieved results exist only as register rows with measurement records (90). Enforcement: audit (the claims check in the documentation pipeline flags violations).
 
 **Integration Points**
-Depends on: THPCS-STD-001 (`tether standard.md`), CEP-SMT-01 (`verification standard.md`), documentation standard (`doc standards.md`), product inventory (`OS requirements.md`).
-Depended on by: every component document in `doc/`; the release process defined by THPCS Part XIII.
+Depends on: THPCS-STD-001, CEP-SMT-01, the documentation standard, the product inventory, `01-scope.md` (targets, milestones, coverage).
+Depended on by: every component document in `doc/`; the layer check and the init-order derivation in 70; the registers 90, 91, 92.
 
-Product inventory coverage for R1 (section numbers refer to `OS requirements.md`):
-
-| Inventory area | Sections | R1 disposition |
-|---|---|---|
-| Platform, kernel, memory, syscalls, security | 1, 3, 4, 5 | Designed here |
-| Boot and recovery | 2 | Boot designed; recovery environment deferred to R2 |
-| Drivers (PCIe, NVMe, Ethernet class) | 6, 7 | Designed subset; other classes deferred to R2 |
-| Storage and filesystem | 8, 9 | Designed (KS-FS) |
-| Networking (wired) | 10 | Designed subset |
-| Graphics, input, audio | 11, 12, 13 | Deferred to R3 per inventory section 41 guidance |
-| IPC | 15 | Designed |
-| Executable loading, ABI | 16 | Designed (KEF loader); C runtime is a non-goal for R1 |
-| Services, accounts | 18, 19 | Init and service manager designed; full account UI deferred to R3 |
-| Shell | 20 | Text console shell in R1 |
-| Packaging, updates | 23, 33 | Signed image model in R1; update service deferred to R2 |
-| Virtualization, containers | 26 | Non-goal R1 |
-| Diagnostics | 31 | Structured log and boot record in R1 |
-| Testing and qualification | 35 | Specified in `90-performance-contracts.md` |
+Component map with layers is the layering table above; the per-document integration lists are mirrored in each document's Integration Points section and must agree pairwise. The mirror rule is checked by the documentation pipeline: every declared edge appears in both documents. Enforcement: panic (build fails on an asymmetric edge).
 
 **Known Limitations**
-R1 supports exactly one architecture (x86-64). The AArch64 profile (KS-B) is deferred; THPCS section 21.2 applies when it is started. R1 has no CPU hotplug, no memory hotplug, no suspend or resume, and a maximum of 64 CPUs. The target matrix CPU column is Unknown until reference hardware is procured; all timing objectives in the register are therefore objectives, not measurements, and are marked Unknown per THPCS section 51.
+R1 supports exactly one architecture (x86-64); the AArch64 profile (KS-B) is deferred per 01 and THPCS 21.2 applies when it is started. This document defines types and layering only; all numeric policy (targets, budgets, quotas, thresholds) lives in the owning documents as design parameters or in 90 as contract rows, per the boundary rule in 90.
