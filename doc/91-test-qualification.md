@@ -67,6 +67,8 @@ Open investigations:
 | INV-FS-1 FrameMeta false sharing (THPCS 12.2) | 10 | first hardware qualification on KS-A |
 | INV-FS-2 huge-page TLB justification (row PC-15-3) | 15 | same |
 | INV-FS-3 DRBG constant-time evidence (80 item 8) | 80 | before the R1 milestone closes |
+| INV-FS-4 magazine refill-batch optimum (10 REFILL_BATCH derivation) | 10 | first hardware qualification on KS-A |
+| INV-FS-5 LLC color-aware magazine refill | 10 | PC-C-1 composite at first hardware qualification |
 
 **Integration Points**
 Depends on: all component documents (invariants and paths), 90 (qualification gate), 92 (verification rows for Construct classes), 01 (release mapping).

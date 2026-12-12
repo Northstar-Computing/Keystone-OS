@@ -13,8 +13,19 @@ FrameState  = enum { Free, Owned, Magazine(u8 /*cpu*/), Reclaim, Boot }
 
 FrameWord   = u64                 // the single atomic word per frame (R2-R2-1):
                                   // bits 56..63 state tag, bits 0..31 refc, bits 32..55
-                                  // spare, zero. Every transition is a CAS on this word;
+                                  // reserved: bits 32..39 may carry the split-owner Sub
+                                  // tag stamp per the split rule below, bits 40..55 zero
+                                  // forever; the valid encodings are checked by VP-10-2
+                                  // (R7-R2-13). Every transition is a CAS on this word;
                                   // there is no separate state or refc field.
+
+FrameState  = enum { Free, Owned, Magazine(u8 /*cpu*/), Reclaim, Boot, Sub }
+                                  // Sub: a covered frame of a split huge block; the
+                                  // word's bits 32..39 stamp the owning head's low bits,
+                                  // and retain, drop_ref, and free on a Sub-tagged frame
+                                  // return KErr::Invalid: the wrong-route (routing a
+                                  // sub-frame instead of the head) is machine-detected,
+                                  // not audit-hoped (R7-R2-4)
 
 FrameMeta   = struct {
     word:     AtomicU64,           // FrameWord
@@ -32,12 +43,26 @@ BuddySpan  = struct {             // buddy-managed span: 4 MiB aligned, 2^k fram
 EdgePool    = struct {            // non-coalescing order-0 pool for span remainders
     frames:   FreeList,
 }
+PerCpuMag   = struct {
+    frames:   [FrameId; 32],       // LIFO, local to one CPU; the magazine occupies its
+                                    // own 64-byte-aligned, line-padded slots (32 frames
+                                    // = 256 B over 4 lines; len shares the frames[0]
+                                    // line), never sharing a line with the Domain lock,
+                                    // the free lists, or `live` (R7-R2-1)
+    len:      u8,
+    owned:    u32,                  // per-magazine owned count, private to one CPU,
+                                    // plain reads/writes with preemption disabled
+                                    // (R7-R2-1)
+}
 Domain      = struct {
     spans:    Vec<BuddySpan>,
     edges:    Vec<EdgePool>,       // remainders, never coalesced
     buddy:    Buddy,
-    live:     AtomicI64,           // owned frames, atomic updates outside the domain lock
-    mags:     [PerCpuMag; NCPUS],  // per-CPU frame cache, capacity 32
+    live:     AtomicI64,           // owned frames, line-padded; updated once per refill
+                                    // batch (increment by the batch size under the domain
+                                    // lock) and once per batch drain, never per pop
+                                    // (R7-R2-1); atomic updates outside the domain lock
+    mags:     [PerCpuMag; NCPUS],  // per-CPU frame cache, capacity 32, each line-padded
 }
 Buddy       = struct {
     free:     [FreeList; 11],
@@ -68,8 +93,8 @@ Transition table (all transitions are single CAS operations on FrameWord; R2-R2-
 
 **Algorithm**
 `alloc(order, domain) -> Result<FrameId, KErr>`:
-1. If order is 0 and the magazine for the domain is non-empty, pop with preemption disabled; CAS the word from (Magazine, 0) to (Owned, 0); update live with an atomic increment. Cost O(1), no locks.
-2. If the magazine is empty, refill up to 32 frames under the domain lock from the buddy, folding edge-pool frames into the magazine when the buddy is empty at order 0 (R2-R2-10); release the lock before returning.
+1. If order is 0 and the magazine for the domain is non-empty, pop with preemption disabled; CAS the word from (Magazine, 0) to (Owned, 0); the pop decrements the magazine's private `owned` counter (a plain write, no shared-line traffic, R7-R2-1); `live` is not touched. Cost O(1), no locks, no shared cache-line writes.
+2. If the magazine is empty, refill under the domain lock from the buddy, folding edge-pool frames into the magazine when the buddy is empty at order 0 (R2-R2-10); the refill count is the design parameter REFILL_BATCH = clamp(domain_free_frames / 64, 8, 64) frames (a stated derivation: the buddy pop is O(1) amortized per frame and the domain lock hold is O(batch) non-blocking list pops, so the batch amortizes lock acquisitions against hold time; the optimum is recorded at first hardware qualification as an INV row per INV-FS-1 practice; R7-R2-2); the refill increments `live` by the batch size once under the lock, and the magazine's `owned` is set to the batch count; release the lock before returning. Order-greater-than-0 requests bypass the magazine to the buddy path directly (per-order magazines are ruled out: space cost NCPUS x 11 orders x 32 entries for a near-zero hit rate; R7-R2-2).
 3. Buddy allocation: find the smallest order `o >= order` with a non-empty list, remove the head, split down; then transition every covered frame of the returned block to (Owned, 0), all inside the same alloc critical section (domain lock on the buddy path, preemption disabled on the magazine path) (R3-R2-1, R4-R2-2). Buddy arithmetic in frame units: buddy = head ^ (1 << order); the computed buddy is checked in-domain before any coalesce or split. `live` is updated by 2^k for an order-k allocation.
 4. Any failure returns Err with no state mutation (transactionality; verified in 92 row VP-10-1).
 
@@ -90,7 +115,7 @@ Worst case is O(max_order) through the buddy path; the magazine path is O(1). Sp
 3. A failed alloc leaves all counters, lists, pools, magazines, and metadata unchanged (enforcement: error; 92 row VP-10-1).
 4. Frames marked Boot are never returned by alloc; the boot allocator is retired before the first task-context allocation and later use panics. Boot-region retention: boot services code, boot services data, and loader data are marked Boot at handoff until the owning device is reset and its DmaDomain attached (70's quiescence step), then released (R2-R4-3) (enforcement: panic).
 5. The accounting identity `total = free + edges + magazines + owned` holds at every quiescent point (enforcement: audit; 92 row VP-10-3).
-6. For a split huge block the caller routes through the head FrameId carried by 15's Region.head only: every retain, drop, and free passes the head, the head is freed only when the last sub-mapping drops, the split operation elevates the head's refc to the live sub-mapping count in one stated step, and the last-drop free winner resets every covered frame's word (the word only; there is no head_of field) before list insertion (R3-R2-1, R4-R2-2) (enforcement: Audit: a caller obligation, checked by the Tether source audit; 92 row VP-10-5).
+6. For a split huge block the caller routes through the head FrameId carried by 15's Region.head only: every retain, drop, and free passes the head, the head is freed only when the last sub-mapping drops, the split operation elevates the head's refc to the live sub-mapping count in one stated step, and the last-drop free winner resets every covered frame's word (the word only; there is no head_of field) before list insertion (R3-R2-1, R4-R2-2). The split step additionally stamps every covered frame's word to the Sub state with the owning head's low bits in bits 32..39 (one CAS per covered frame inside the split critical section; the split already performs O(512) PTE writes, so the stamp is noise), and retain, drop_ref, and free on a Sub-tagged frame return KErr::Invalid, so the wrong-route is machine-detected (R7-R2-4) (enforcement: the Sub tag is Construct-enforced by the state machine itself, verified by 92 row VP-10-5; the caller's head-routing obligation remains Audit, checked by the Tether source audit).
 
 **Integration Points**
 Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).
@@ -105,4 +130,4 @@ fn stats(dom: DomainId) -> DomainStats
 ```
 
 **Known Limitations**
-No compaction or migration; fragmentation control is: none in R1, bounded by the 4 MiB maximum order and the absence of compaction; frag_ratio makes the degradation observable (THPCS 10.5). Contiguous allocations above 4 MiB are not supported. Magazine refill batch 32 is fixed. FrameMeta false sharing is an open measurement: recorded in 91 (INV-FS-1), trigger at first hardware qualification. There are no dma or below4g flags: with a mandatory IOMMU (01) no consumer needs below-4-GiB physical placement (R2-R2-15).
+No compaction or migration; fragmentation control is: none in R1, bounded by the 4 MiB maximum order and the absence of compaction; frag_ratio makes the degradation observable (THPCS 10.5). Contiguous allocations above 4 MiB are not supported. The magazine refill batch is the derived REFILL_BATCH parameter above (the fixed-32 record is superseded; R7-R2-2); the magazine capacity 32 is fixed. FrameMeta false sharing is an open measurement: recorded in 91 (INV-FS-1), trigger at first hardware qualification; the refill-batch optimum is a second open measurement: INV-FS-4 in 91, same trigger. LLC color-aware magazine refill (frames chosen congruent to a CPU-derived color class) is a recorded investigation, not an R1 default: INV-FS-5 in 91, trigger the PC-C-1 composite at first hardware qualification; first-touch random placement is the measured baseline (R7-R2-3). There are no dma or below4g flags: with a mandatory IOMMU (01) no consumer needs below-4-GiB physical placement (R2-R2-15).

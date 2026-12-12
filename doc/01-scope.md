@@ -30,6 +30,7 @@ Mandatory hardware feature table (boot refuses with a declared message on any ab
 | PCID | CPUID 1 ECX bit 17 | "cpu: PCID required" |
 | INVPCID | CPUID 7 EBX bit 10 | "cpu: INVPCID required" |
 | RDRAND | CPUID 1 ECX bit 30, startup and continuous health tests | "rng: RDRAND required" |
+| SHA-NI | CPUID 7 EBX bit 31 (gates PC-80-1b; R7-R4-17) | "cpu: SHA-NI required" |
 | VT-d IOMMU | ACPI DMAR table | "iommu: VT-d required" |
 | MSI-X on PCIe devices | device capability | declared per device class |
 | checksum offload on supported NICs | device capability | declared per NIC list |
@@ -68,14 +69,14 @@ Product inventory coverage (all 41 sections):
 |---|---|---|
 | 1 | Platform | Designed subset: one architecture, UEFI 2.5+, ACPI 6.x; editions: single configuration; ARM deferred (KS-B) |
 | 2 | Firmware, boot, recovery | 2.1 designed (70, 80 shim enrollment); 2.2 designed except fallback selection (deferred to R2 with recovery); 2.3 service startup designed, login screen and profile loading deferred with accounts to R2 (row 19) |
-| 3 | Kernel | Designed (05, 10, 15, 20, 25, 40) |
+| 3 | Kernel | Designed subset (05, 10, 15, 20, 25, 40); process debugging and inspection interfaces deferred to R2 (recorded, 25); named kernel objects non-goal R1 (recorded, 60); syscall tracing and auditing non-goal R1 (recorded) |
 | 4 | Memory | Designed subset: no swap, no compaction; working set by quotas (15) |
 | 5 | Security | Designed subset: capability handles, signing, entropy, hardening, IOMMU (80); identity, ACLs, DAC, measured boot, encryption at rest, firewall, certificate store deferred to R2/R3 (recorded); R1 is single-operator, multi-process |
 | 6 | I/O subsystem | Designed subset: PCIe NVMe, MSI-X, async rings (50) |
 | 7 | Drivers | Designed subset: NVMe, wired Ethernet class, PS/2 keyboard via IOAPIC platform path; USB deferred to R2; DDK deferred (in-tree drivers in R1) |
 | 8 | Storage | Designed: NVMe, whole-device KS-FS volumes; the GUID partition table is deferred to R2 with removable media; SMART deferred to R2 |
 | 9 | Filesystem | Designed: KS-FS (55) |
-| 10 | Networking | Designed subset: wired Ethernet, IPv4/IPv6, TCP/UDP, loopback (52); firewall deferred to R2; WiFi deferred to R3 |
+| 10 | Networking | Designed subset: wired Ethernet, IPv4/IPv6, TCP/UDP data paths, loopback (52); R1 link delivery is a statically configured next-hop gateway MAC (52); ARP/NDP, ICMP, DHCP, and DNS deferred to R2 (recorded; R7-R5-2); firewall deferred to R2; WiFi deferred to R3 |
 | 11 | Graphics | Deferred to R3 |
 | 12 | Input | PS/2 keyboard designed R1 (IOAPIC platform path); pointer, touch deferred to R3 |
 | 13 | Audio | Deferred to R3 |
