@@ -27,6 +27,20 @@ AbiData     = struct {           // at ABI_DATA_VA (00), user mapping R; kernel 
                                  // monotonicity is preserved because per-CPU TSC is
                                  // non-decreasing and resync is forward-only (40), and
                                  // multiplication by a positive constant is monotone
+                                 // below the product bound: the u64 product
+                                 // (rdtscp()-tsc_base)*mult fits only when the elapsed
+                                 // time since tsc_base is below 2^32 ns; the readout is
+                                 // republished every TIMEKEEPER_INTERVAL (1 ms, three
+                                 // orders inside the bound) and the timekeeper rebases
+                                 // tsc_base at every publication, so a readout ages
+                                 // at most one interval on a live system (R8-R3-1)
+                                 // below the product bound: the u64 product
+                                 // (rdtscp()-tsc_base)*mult fits only when the elapsed
+                                 // time since tsc_base is below 2^32 ns; the readout is
+                                 // republished every TIMEKEEPER_INTERVAL (1 ms, three
+                                 // orders inside the bound) and the timekeeper rebases
+                                 // tsc_base at every publication, so a readout ages
+                                 // at most one interval on a live system (R8-R3-1)
     cpu_online:  SeqLock<Bitmap>,
 }
 AbiCode     = struct {           // at ABI_CODE_VA (00), user mapping RX; covered by the
@@ -40,7 +54,7 @@ The x86-64 kernel ABI: System V argument registers (rdi, rsi, rdx, r10, r8, r9),
 
 **Algorithm**
 Entry contract (normative):
-1. The `syscall` instruction transfers to the LSTAR stub. The stub performs swapgs first, loads PerCpu.cur_kstack, the current task's kernel stack top (R4-R3-7), from the GS base (the instruction itself does not switch stacks), aligns RSP to 16 bytes, publishes per-CPU current-task state, and enables interrupts at a declared instruction boundary (the sti point is after the per-CPU publication; FMASK clears IF, DF, and AC on entry).
+1. The `syscall` instruction transfers to the LSTAR stub. The stub performs swapgs first, loads PerCpu.cur_kstack, the current task's kernel stack top (R4-R3-7), from the GS base (the instruction itself does not switch stacks; RSP is 16-aligned by construction — 05 cur_kstack — so the stub performs no alignment arithmetic, R8-R3-6), publishes per-CPU current-task state, and enables interrupts at a declared instruction boundary (the sti point is after the per-CPU publication; FMASK clears IF, DF, and AC on entry).
 2. Bounds-check the syscall number; unknown returns KErr::Invalid with no other effect. More than six arguments: read from the saved user RSP through the fault-safe accessor, or reject with KErr::Invalid for handlers that do not declare the extension.
 3. Validate user memory with the fault-safe accessors owned by 15 (copy_in and copy_out): SMAP is active, so the kernel brackets every accessor with STAC and CLAC within the bounds of the single access; batch accessors (copy_in_batch, copy_out_batch, owned by 15) bracket one contiguous validated batch with a single STAC/CLAC pair while per-entry #PF fixup granularity is retained (FixupTbl recovery is per entry, independent of bracket width); single-word accessors keep the per-access bracket; the residual wider AC window is recorded in the 80 speculative-execution exception record (R7-R3-2). no user pointer is retained past syscall return (THPCS 7.5); no validation result survives a park or an accessor call. A park can be long; the address space can change under the task through grant revocation and sibling unmap while it is parked, so all user pointers are revalidated after any park (R6-R1-2, R6-R5-1).
 4. Invoke the handler. Handlers declare effects and context per THPCS 6; blocking handlers park at a cancellation safe point (20) and revalidate on wake. The sys_grant_ops handler contract: grant_create takes an address-space range in the caller's AS; the kernel (60) validates the range against the caller's region records under the AS lock (not raw PTEs), requires every covered page to lie in a user-kind region with the required perm, and retains per frame (R2-R2-3, R4-R4-3).
@@ -65,7 +79,7 @@ Cost: trivial non-blocking call O(1); validation O(1) per pointer with copy cost
 
 **Integration Points**
 Depends on: 15 (accessors, copy fixups, mmap family), 20 (parks, safe points), 40 (ABI data values, getrandom), 25 (spawn family composition, ABI page remap data from 00), 50 (io_submit, io_wait), 52 (socket ops), 55 (file ops; supplies 25's ImageSource implementation at the composition point), 60 (wait and grant ops), 05 (entry trampoline, MsrSet, fences).
-Depended on by: 65 (the runtime's syscall wrappers).
+Depended on by: 65 (the runtime's syscall wrappers)., 70 (init, bring-up call)
 Signatures at the boundary (stable, additive versioned):
 ```text
 sys_process_spawn, sys_handle_ops, sys_map, sys_unmap, sys_mprotect,

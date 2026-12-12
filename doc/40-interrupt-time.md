@@ -27,23 +27,28 @@ WorkBucket  = struct {           // bounded Vyukov MPMC ring (R7-R1b-3): a slot 
 }
 DeferredWork = struct { fn_ptr: fn(ctx: &WorkCtx), ctx: WorkCtx }
 WorkCtx      = struct {           // the fixed-size context record carried with every
-                                  // deferred item: one tagged union of { DmaC { ring,
-                                  // cid }, Timer { ev: TimerEvent }, NetRx { frame },
-                                  // Klog { rec } } with a declared size budget of 64 B,
-                                  // no allocation at enqueue (owner: here; R7-R5-5
-                                  // residual, R8-R5-0)
+                                  // deferred item, a tagged union with declared variant
+                                  // payload types and a 64 B size budget, no allocation
+                                  // at enqueue (owner: here; R7-R5-5 residual, R8-R5-0;
+                                  // payload types per R8-R1b-5):
+                                  // DmaC { ring: RingId (50), cid: u32 }
+                                  // Timer { ev: TimerEvent } (this document)
+                                  // NetRx { frame: FrameId } (10)
+                                  // Klog { idx: u32 } — an index into the pre-allocated
+                                  // 65 LogRing, never an inline record
     tag:       u8,
     payload:   [u8; 56],
 }
-IrqId        = u8                 // registered interrupt line identity: the tuple
-                                  // (vector, device) recorded at registration; the IrqId
-                                  // is the vector for MSI-X and the mapped IOAPIC GSI for
-                                  // the platform path (owner: here)
+IrqId        = u16                // the registration-table index assigned at
+                                  // registration (owner: here); the entry resolves to
+                                  // (vector, device) for MSI-X or the mapped IOAPIC GSI
+                                  // for the platform path, so the two id spaces are
+                                  // disambiguated by the table, never by the scalar
 WcetBound    = u64                // ns; the declared worst-case execution-time bound of
                                   // a registered ISR, verified at qualification (90 rows
                                   // PC-40-1/PC-40-2; owner: here, mirrored in 90)
 TimerKind    = enum { OneShot, OnIdle }  // the TimerEvent.kind domain (owner: here)
-ClockKind    = enum { Tsc }        // the ClockSource.kind domain (owner: here); KS-B
+ClockKind    = enum { Tsc { hz: u64 } }  // the ClockSource.kind domain (owner: here; payload per the ClockSource declaration; R8-R5-11); KS-B
                                   // will add Gtimer, unimplemented
 TimerTarget  = enum { Task(TaskId), Flow(SockId), Kernel }  // the TimerEvent.target
                                   // domain (owner: here)
@@ -92,6 +97,8 @@ Design parameters (recorded here, per the 90 boundary rule):
 | SKEW_TOLERANCE | 200 ns cross-CPU, checked every SKEW_CHECK |
 | SKEW_CHECK | 60 s |
 | TIMEKEEPER_INTERVAL | 1 ms |
+| CLOCK_ADJUST_MAX | 500 ms step magnitude: sys_clock_ops values outside [-CLOCK_ADJUST_MAX, +CLOCK_ADJUST_MAX] are rejected with KErr::Invalid; accepted steps are applied forward-only at the next timekeeper pass (the step-monotonic rule; the network time service is an untrusted input source, 80 entry-point list; R8-R4-2) |
+| CLOCK_ADJUST_MAX | 500 ms step magnitude: sys_clock_ops values outside [-CLOCK_ADJUST_MAX, +CLOCK_ADJUST_MAX] are rejected with KErr::Invalid; accepted steps are applied forward-only at the next timekeeper pass (the step-monotonic rule; the network time service is an untrusted input source, 80 entry-point list; R8-R4-2) |
 | RESEED_INTERVAL | 300 s after first seed |
 | FIRST_SEED | 256 bits |
 
@@ -105,9 +112,9 @@ Interrupt entry (all PCIe devices use MSI-X; IOAPIC serves the ACPI SCI, the pla
 2. The ISR runs within its registered WCET bound: no allocation, no blocking, no lock that a task context can hold. Interrupt context performs only lock-free per-CPU publication (the bucket per-slot seq publication, the accounting delta into per-Cpu fields, the expired TimerId list) and then returns; the ISR never takes the timer heap's interrupt-disabling local lock: it compares the armed deadline against the current TSC and appends expired TimerIds to a per-CPU lock-free expired list with a release store; the kworker holds the heap lock once, extracts the expired events O(k log n), and enqueues the DeferredWork items (R7-R1-19). The publication is consumed at the interrupt return only when the interrupted context is task context with preempt_count zero; a nested ISR return never consumes, leaving the bits for the outer return; while preempt_count is nonzero the consumption defers to the next safe point, bounded by the declared bounded critical sections rather than SAFE_POINT_INTERVAL (R2-R1-1, R4-R1-1). Work that does not fit is enqueued as DeferredWork; a full bucket is logged once per source with a coalescing counter and the ISR falls back to polling the device at the next timer tick (declared degradation).
 3. Bucket enqueue sets the per-Cpu dwork_pending bit; the safe point activates the kworker (20). Deferred work, including timer callbacks, executes in the kworker's task context only, never in interrupt context; a firing timer removes its event from the heap and its callback runs as a DeferredWork item carrying the TimerEvent (R2-R1-1, invariant 8 of 20).
 
-NMI context: NMI handlers take no locks, allocate nothing, are bounded, write only to NMI-safe per-CPU ring buffers drained by the local kworker, and read quiesce_gen, never incrementing it (R2-R1-6). NMI uses in R1: the watchdog only (R5-R1-6). Watchdog policy (design parameters, R6-R1-6, R6-R3-2): the NMI source is the LVT timer in NMI mode, period 3 times SAFE_POINT_INTERVAL; the stall test is two successive reads of quiesce_gen, one per NMI, with no generation advance between them. On a stalled CPU the handler writes the record only (CPU id, the quiesce_gen reads, a TSC timestamp) to its NMI buffer; it mutates no shared scheduler state. The housekeeping CPU's kworker drains all NMI buffers in task context, applies the removal of the stalled CPU from the online set under the 30 publication seqlock, publishes cpu_online, and excludes the CPU from wake targeting and balancing; 70 records this as the one sanctioned post-boot change to the online set. When the drain path itself is stalled, the record waits for the next successful drain. NMI-reentrant facilities: the NMI buffers and read-only quiesce_gen access; everything else is prohibited.
+NMI context: NMI handlers take no locks, allocate nothing, are bounded, write only to NMI-safe per-CPU ring buffers drained by the local kworker, and read quiesce_gen, never incrementing it (R2-R1-6). NMI uses in R1: the watchdog only (R5-R1-6). Watchdog policy (design parameters, R6-R1-6, R6-R3-2): the NMI source is the LVT timer in NMI mode, period 3 times SAFE_POINT_INTERVAL; the stall test is two successive reads of quiesce_gen, one per NMI, with no generation advance between them; idle exemption (R8-R1b-1): the idle loop publishes a per-CPU in-idle flag in the NMI-readable per-CPU table (plain store at idle entry, cleared at exit; NMI reads it lock-free), and a CPU observed in-idle is exempt from the stall test, since a healthy hlt-idle CPU advances quiesce_gen only on interrupt return; the exemption is bounded by the interrupt return being a safe point, so a CPU that never takes an interrupt for 30 ms while not in-idle is the actual stall signal; the 30 ms threshold exceeds every declared bounded critical section (20). On a stalled CPU the handler writes the record only (CPU id, the quiesce_gen reads, a TSC timestamp) to its NMI buffer; it mutates no shared scheduler state. The housekeeping CPU's kworker drains all NMI buffers in task context, applies the removal of the stalled CPU from the online set under the 30 publication seqlock, publishes cpu_online, and excludes the CPU from wake targeting and balancing; 70 records this as the one sanctioned post-boot change to the online set. When the drain path itself is stalled, the record waits for the next successful drain. NMI-reentrant facilities: the NMI buffers and read-only quiesce_gen access; everything else is prohibited.
 
-Clock: invariant TSC mandatory, calibrated at boot against HPET; the TSC-to-ns conversion uses a per-CPU precomputed reciprocal pair (shift 32, exact for all hz below 4 GHz) computed at bring-up, and the 64-bit rollover horizon (2^64 / hz, about 195 years at a 3 GHz class invariant TSC) is recorded here; the ABI data page publication uses the housekeeping CPU's converted TSC under the seqlock (30) (R7-R1-18). Cross-CPU synchronization uses a boot-time handshake and a SKEW_CHECK periodic skew check. The monotonic contract: per-CPU non-decreasing at all times; cross-CPU reads monotonic within SKEW_TOLERANCE. Resync is forward-only: rate adjustment or forward steps, never backwards. The timekeeper runs on the housekeeping CPU set, publishes to the ABI data page seqlocks (30) every TIMEKEEPER_INTERVAL, and accepts bounded step-monotonic realtime adjustments from the time service (65).
+Clock: invariant TSC mandatory, calibrated at boot against HPET; the TSC-to-ns conversion uses a per-CPU precomputed reciprocal pair (shift 32, exact for all hz below 4 GHz) computed at bring-up, and the 64-bit rollover horizon (2^64 / hz, about 195 years at a 3 GHz class invariant TSC) is recorded here; the ABI data page publication uses the housekeeping CPU's converted TSC under the seqlock (30) (R7-R1-18); the tsc_readout triple (tsc_base, mono_base, mult) is republished every TIMEKEEPER_INTERVAL with tsc_base rebased at every publication, and on timekeeper restart after a stall or a housekeeping-CPU removal the first act is a fresh publication with a new tsc_base (a forward-only step), so a readout can never age past the 2^32 ns product bound of 30's inline readout (R8-R3-1). Cross-CPU synchronization uses a boot-time handshake and a SKEW_CHECK periodic skew check. The monotonic contract: per-CPU non-decreasing at all times; cross-CPU reads monotonic within SKEW_TOLERANCE. Resync is forward-only: rate adjustment or forward steps, never backwards. The timekeeper runs on the housekeeping CPU set, publishes to the ABI data page seqlocks (30) every TIMEKEEPER_INTERVAL, and accepts bounded step-monotonic realtime adjustments from the time service (65).
 
 Timer programming: on each event completion or enqueue, if the new earliest deadline is earlier than the armed deadline, reprogram by calling timer_reprogram (05) with a release store. timer_arm and timer_cancel are local-only: events are armed on the calling CPU's heap, and no remote reprogram exists in R1; 52 hands socket timer operations to the flow CPU's kworker as deferred work, which also places the send path's TCP state on the flow CPU (R3-R1-4). An idle CPU keeps its own heap and arms its local deadline to the earliest event; there is no migration in R1. OnIdle events fire at the next idle entry. Overflow beyond 4096 pending events returns KErr::Busy to the arming caller and is not retried implicitly; clients declare their own fallback (52 declares the retransmission scan).
 
@@ -127,7 +134,7 @@ Heap operations: insert and extract O(log n); drain of k events O(k log n). Buck
 
 **Integration Points**
 Depends on: 05 (per-Cpu areas, IST stacks, vectors, timer_reprogram, fences), 01 (mandatory features via handoff data from 70; handoff-data class, 00), 20 (kworkers, safe-point publication). Permitted cycle (00): 40 and 20 (40 owns the WorkBucket and registers its drain entry point; 20 owns the kworker executor).
-Depended on by: 20 (preemption timer, tick accounting), 30 (ABI data values, getrandom), 50 (MSI-X, deferred completions), 52 (flow timers, retransmission), 65 (console input platform path, time adjustments). Shootdown vectors are 05's.
+Depended on by: 20 (preemption timer, tick accounting), 30 (ABI data values, getrandom), 50 (MSI-X, deferred completions), 52 (flow timers, retransmission), 65 (console input platform path, time adjustments). Shootdown vectors are 05's., 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn irq_register(dev: PciAddr, vec: IrqVector, isr: fn(&IrqCtx),

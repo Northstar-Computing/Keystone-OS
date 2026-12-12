@@ -5,12 +5,12 @@ This component owns user-facing wait and wake operations, event objects, shared 
 
 **Formal Definitions**
 ```text
-Grant       = struct {
-GrantMap     = struct {           // defined here (R6-R1-8)
+GrantMap     = struct {           // defined here (R6-R1-8, R8-R5-14)
     target:   ProcessId,
     range:    VRange,
     // per-page mapping references tracked in the region records
 }
+Grant       = struct {
     id:       GrantId,            // owned here (00)
     frames:   [FrameId; 32],      // the creation references, held by the grant
                                   // object; mappings hold their own per-page
@@ -35,7 +35,12 @@ Waiter      = struct {
     task:     TaskId,
     key:      u64,
     deadline: Option<u64>,
-    state:    enum { Waiting, Fired, Cancelled },
+    state:    enum { Waiting, Fired, Cancelled }
+WaitOutcome  = enum { Woken, TimedOut, ValueChanged }  // wait_compare result before
+                                  // KErr mapping: ValueChanged returns KErr::Again,
+                                  // TimedOut maps KErr::TimeOut (owner: here; R7-R5-5
+                                  // residual, R8-R5-0; moved into Formal Definitions
+                                  // per R8-R5-10),
 }
 ```
 Ordering claims in this document follow the 05 per-profile rule (R2-R3-12): on KS-A a release store suffices at each publication named below; on KS-B pair it with an acquire load per 05.
@@ -71,13 +76,9 @@ Cost: bucket operations O(1) amortized (list insert and removal O(1)); grant rev
 
 **Integration Points**
 Depends on: 10 (grant references via retain), 15 (grant mapping, shootdown unmap, accessors for the user-word read; permitted cycle, 00: this document owns the grant objects read by the 15 Shared fault path; 15 owns the mapping install called here), 20 (park, wake, quiescence_wait). Handle transfer and rights checks happen at the 30 composition point (00).
-Depended on by: 30 (wait ops), 50 (completion waits), 52 (socket readable events), 65 (services).
+Depended on by: 30 (wait ops), 50 (completion waits), 52 (socket readable events), 65 (services)., 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
-WaitOutcome  = enum { Woken, TimedOut, ValueChanged }  // wait_compare result before
-                                  // KErr mapping: ValueChanged returns KErr::Again,
-                                  // TimedOut maps KErr::TimeOut (owner: here; R7-R5-5
-                                  // residual, R8-R5-0)
 fn wait_compare(addr: UserPtr, expected: u64, timeout: u64) -> Result<WaitOutcome, KErr>
 fn wake(addr: UserPtr, count: u32) -> Result<u32, KErr>
 fn event_create(auto: bool) -> Result<Handle, KErr>

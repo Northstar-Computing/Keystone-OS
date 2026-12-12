@@ -32,6 +32,7 @@ Shared identifier and boundary types (single owner per type; all other documents
 
 ```text
 CpuId    = u8     // 0..63, R1 maximum 64 CPUs (owner: this document)
+DocId    = u8     // 0..=95 over the component document numbers (owner: here; used by the registers and 65's log records; R8-R5-3)
 Bitmap   = u64    // bit per CPU, 0..63 (owner: 05; AtomicBitmap in 15 is the
                   // atomically updated form; R5-R3-3)
 FrameId  = u64    // physical frame number (owner: this document)

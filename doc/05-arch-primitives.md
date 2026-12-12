@@ -60,9 +60,15 @@ MsrSet = struct {                  // programmed at bring-up; owner of the value
                                   // getcpu fast path (30); RDTSCP is mandatory (01)
 }
 
+PioWidth    = enum { W8, W16, W32 }   // one of the three architecturally supported port
+                                  // I/O widths (owner: here); every pio call declares its
+                                  // width; a width mismatch with the device contract is
+                                  // a review-checked defect (R7-R5-5 residual, R8-R5-0;
+                                  // moved into Formal Definitions per R8-R5-10)
+
 BatchDesc = struct {              // shootdown batch, reference-counted
     range:    VRange,
-    full_as:  bool,               // above the 64-page threshold: single PCID flush
+    full_as:  bool,               // set by the initiator per 15's two-threshold policy: range above 64 pages AND above 25 percent of the AS's mapped_pages; single PCID flush (R8-R2-5)
     pcid:     u16,
     ack:      AtomicU32,          // remaining acknowledgements
 }
@@ -84,10 +90,6 @@ NMI discovery path: the NMI handler is GS-free end to end (R3-R3-3). The NMI stu
 
 `timer_reprogram(deadline)`: KS-A writes the TSC-deadline value to MSR 0x6E0 with a release store (the mode is mandatory, 01); KS-B programs the architectural timer. Called by 40's timer programming path; cost O(1).
 
-PioWidth    = enum { W8, W16, W32 }   // one of the three architecturally supported port
-                                  // I/O widths (owner: here); every pio call declares its
-                                  // width; a width mismatch with the device contract is
-                                  // a review-checked defect (R7-R5-5 residual, R8-R5-0)
 `pio(port, width, val)`: typed port-I/O abstraction for kernel-side platform device access (PS/2 at 0x60 and 0x64, serial); the only sanctioned ring-0 access class for port space (R3-R3-4). Cost O(1).
 
 Entry trampolines: the syscall trampoline is defined normatively in 30; the interrupt trampoline in 40; this component owns the per-CPU state, the descriptor tables, the MSRs, and the IST assignments they use (R3-R3-6).
@@ -99,12 +101,12 @@ Complexity: all primitives O(1) except ipi_shootdown O(k) in targets. Space: fix
 2. A BatchDesc is alive until ack reaches zero; never reused while pending (enforcement: Construct, verified by 92 row VP-05-2).
 3. The ctx-save publication establishes happens-before for every later reader of TaskCtx (enforcement: Construct, verified by 92 row VP-05-3).
 4. IST stacks have guard pages below them and are never used by task context (enforcement: panic).
-5. KERNEL_GS_BASE two-interval rule: while the CPU is in ring 0, KGSB holds the user GS base of the context that will next run in ring 3 (the interrupted task, or the incoming task after a switch); while the CPU is in ring 3, and from the exit swapgs to the sysret, KGSB holds the per-CPU base; the entry and exit swapgs exchange the two (R3-R3-2). The NMI path performs no swapgs in either interval (enforcement: Construct, verified by 92 row VP-05-4).
+5. KERNEL_GS_BASE two-interval rule: while the CPU is in ring 0, KGSB holds the user GS base of the context that will next run in ring 3, or, on the exit-path task-termination branch (30), the terminated task's base, which is dead-but-unread: no exit swapgs consumes it and the next context_switch_core overwrites it before any ring-3 return (R8-R3-11), or, on the exit-path task-termination branch (30), the terminated task's base, which is dead-but-unread: no exit swapgs consumes it and the next context_switch_core overwrites it before any ring-3 return (R8-R3-11) (the interrupted task, or the incoming task after a switch); while the CPU is in ring 3, and from the exit swapgs to the sysret, KGSB holds the per-CPU base; the entry and exit swapgs exchange the two (R3-R3-2). The NMI path performs no swapgs in either interval (enforcement: Construct, verified by 92 row VP-05-4).
 6. The flush_pending handshake happens under the AS lock inside the switch; the initiator sets the flag under the AS lock before its first bitmap read (enforcement: Construct, verified by 92 row VP-15-3).
 
 **Integration Points**
 Depends on: none (consumes Handoff data from 70 at bring-up; handoff-data class, 00).
-Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, as_switch, fences), 20 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 30 (trampoline state, MsrSet), 40 (vectors, per-Cpu, timer_reprogram), 50 (fences, per-profile doorbell ordering), 52 (doorbell ordering).
+Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, as_switch, fences), 20 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 30 (trampoline state, MsrSet), 40 (vectors, per-Cpu, timer_reprogram), 50 (fences, per-profile doorbell ordering), 52 (doorbell ordering)., 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn ipi_resched(cpu: CpuId) -> Result<(), KErr>

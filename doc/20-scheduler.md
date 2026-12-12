@@ -19,7 +19,7 @@ Task         = struct {
                                   // at first enqueue (zero initial lag); rebased in
                                   // signed arithmetic at every enqueue onto a
                                   // different runqueue (R4-R1-7, R5-R1-2);
-                                  // SetWeight does not change it (R2-R1-10)
+                                  // SetWeight does not change it (R2-R1-10). set_param on a queued task (R8-R1b-3): SetWeight and SetClass recompute vd from ve with the new weight and reinsert under the rq lock; SetClass RT->Fair reinitializes ve to the target runqueue's vtime (zero initial lag, the first-enqueue rule reapplied) and records ve_base at that enqueue. set_param on a queued task (R8-R1b-3): SetWeight and SetClass recompute vd from ve with the new weight and reinsert under the rq lock; SetClass RT->Fair reinitializes ve to the target runqueue's vtime (zero initial lag, the first-enqueue rule reapplied) and records ve_base at that enqueue
     ve_base:   u64,               // the vtime of the runqueue the task was last
                                   // accounted on; initialized to the target runqueue's
                                   // vtime at the task's first enqueue (with ve, zero
@@ -52,8 +52,8 @@ RunQueue     = struct {
                                   // nodes (ve <= rq.vtime)
     rt:        [RtList; 32],      // FIFO or RR per task flag (R2-R1-8)
     nr_running: u64,
-    load:      AtomicU64,         // weighted runnable sum: the balancing metric
-    vtime:     u64,               // per-rq virtual clock; advanced at the safe point by
+    load:      AtomicU64,         // balancing metric: the weight sum of queued plus running tasks; a pull is authorized when (remote - local) * 100 >= BALANCE_THRESHOLD * remote, and an idle CPU (local load 0) always authorizes an idle pull (R8-R1b-7)
+    vtime:     u64,               // per-rq virtual clock, domain [0, 2^62): the advance rate is at most 1024/88 of real time and the uptime bound of 2^63 ns of real time keeps vtime below 2^62 with margin; the rollover horizon is recorded here as with the TSC in 40 (R8-R1b-6); advanced at the safe point by
                                   // delta_ns * 1024 / total_weight, min 1 when
                                   // total_weight > 0; not advanced while only the idle
                                   // task runs (R2-R1-11)
@@ -100,7 +100,7 @@ WakeFlags  = struct { preempt_if_outranks: bool }   // evaluated on the wake pat
 
 **Algorithm**
 Fair class policy (complete EEVDF):
-1. vtime advances at every interrupt return from the per-CPU accounting delta; eligibility: a task is eligible when ve <= rq.vtime under signed comparison; ve carried unchanged across sleeps (lag carry). ve is rebased in signed arithmetic at every enqueue onto a different runqueue, whether by pull migration or by wake placement: ve_new = ve_old - ve_base + vtime_dst (R3-R1-1, R4-R1-7, R5-R1-2); ve may go negative under credit.
+1. vtime advances at every interrupt return from the per-CPU accounting delta; eligibility: a task is eligible when ve <= rq.vtime under signed comparison; ve is clamped at wake rebase (R8-R1b-2): the rebase applies ve_new = max(ve_old - ve_base + vtime_dst, vtime_dst - 2*SLICE_MAX), so unclamped negative lag cannot accumulate with sleep duration (a long-sleeping task wakes with bounded credit, preventing back-to-back SLICE_MAX monopolization). ve is carried across sleeps (lag carry); ve is rebased in signed arithmetic at every enqueue onto a different runqueue, whether by pull migration or by wake placement: ve_new = ve_old - ve_base + vtime_dst (R3-R1-1, R4-R1-7, R5-R1-2); ve may go negative under credit.
 2. At each enqueue after service: vd = ve + slice * 1024 / weight. The pick selects the eligible task with minimum vd; when the local queue is non-empty and no node is eligible, pick the node with minimum ve and run it; while it is the only runnable task its ve and vtime advance at equal rates, so eligibility may not restore until another task arrives: the fallback rule, not eligibility restoration, is what guarantees progress (R3-R1-1, R4-R1-8).
 3. After service of s ns: ve += s * 1024 / weight.
 4. Maintenance cost: O(k log n) per vtime advance for k eligibility flips; O(log n) amortized per pick. The tree stores per-subtree minimum vd among eligible nodes and per-subtree minimum ve among ineligible nodes, so the maintenance pass descends to the flipping nodes without scanning (R3-R1-12).
@@ -124,9 +124,9 @@ Deadline arming: the LAPIC deadline is armed to the earliest of the next timer h
 
 Balancing: pull attempts at schedule() when local is empty and periodically in task context with BALANCE_PERIOD decay; intra-LLC migration preserves cache affinity; cross-LLC migration accepts the cost; at most one task per attempt.
 
-Deferred work handoff (permitted cycle 20/40): the kworker and idle-task stacks are 16 KiB with a guard page below, allocated from 10 at bring-up, so every stack class named in 80 item 4 has an owner here (R7-R4-9). The ISR's bucket enqueue advances the tail and sets the per-Cpu pending dwork bit. The publication is consumed at an interrupt return only when the interrupted context is task context with preempt_count zero: the accounting delta is committed, the eligibility maintenance runs, and the kworker is activated under the rq lock in the interrupted task's context. A nested ISR return never consumes, leaving the bits for the outer return; while preempt_count is nonzero the consumption defers to the next safe point, bounded by the declared bounded critical sections rather than SAFE_POINT_INTERVAL (R3-R1-6, R4-R1-1). The preemption decision (need_resched) still waits for a safe point, so the preemption model is unchanged. The kworker drains its bucket with KWORKER_BUDGET per activation and a per-item time check; timer callbacks run as DeferredWork items carrying the TimerEvent, in the kworker (never in the ISR). Saturation bound (declared, not a guarantee): a bucket item enqueued on CPU c drains within ceil(bucket_backlog * KWORKER_BUDGET / slice_share); at the declared caps (256 items, 2 ms budget, a weight-1024 kworker among at least 2 runnable) the worst per-item latency bound is 512 ms, recorded so the degradation is explicit (THPCS 9.3; R7-R1-24).
+Deferred work handoff (permitted cycle 20/40): the kworker and idle-task stacks are 16 KiB with a guard page below, allocated from 10 at bring-up, so every stack class named in 80 item 4 has an owner here (R7-R4-9). The ISR's bucket enqueue advances the tail and sets the per-Cpu pending dwork bit. The publication is consumed at an interrupt return only when the interrupted context is task context with preempt_count zero: the accounting delta is committed, the eligibility maintenance runs, and the kworker is activated under the rq lock in the interrupted task's context. A nested ISR return never consumes, leaving the bits for the outer return; while preempt_count is nonzero the consumption defers to the next safe point, bounded by the declared bounded critical sections rather than SAFE_POINT_INTERVAL (R3-R1-6, R4-R1-1). The preemption decision (need_resched) still waits for a safe point, so the preemption model is unchanged. The kworker drains its bucket with KWORKER_BUDGET per activation and a per-item time check; timer callbacks run as DeferredWork items carrying the TimerEvent, in the kworker (never in the ISR). Saturation bound (declared, not a guarantee): a bucket item enqueued on CPU c drains within ceil(bucket_backlog * KWORKER_BUDGET / slice_share); at the declared caps (256 items, 2 ms budget, a weight-1024 kworker among at least 2 equal-weight runnable tasks, slice_share = 1/2) the worst per-item drain latency bound is 1024 ms (R8-R5-13: 256 x 2 ms / 0.5), recorded so the degradation is explicit (THPCS 9.3; R7-R1-24).
 
-Global lock order (THPCS 16.6), outermost first: domain (10) and page cache (55, per-volume; R4-R2-4), timer heap (40, interrupt-disabling local), rq (20, task-context only), AS (15), grant (60), futex bucket (60). The rq-rq trylock rule and the heap's local-disable rule are per-class additions. The order forbids acquiring an AS lock while holding a grant lock; 60's grant paths are structured accordingly (R4-R1-2). `wake` collects the woken task list under the bucket lock and performs the wakes after dropping it (R4-R1-5).
+Global lock order (THPCS 16.6), outermost first: domain (10) and page cache (55, 16 shard locks per volume plus a coarse reclaim lock outside them; R4-R2-4, R7-R2-12, R8-R2-8), timer heap (40, interrupt-disabling local), rq (20, task-context only), AS (15), grant (60), futex bucket (60). The rq-rq trylock rule and the heap's local-disable rule are per-class additions. The order forbids acquiring an AS lock while holding a grant lock; 60's grant paths are structured accordingly (R4-R1-2). `wake` collects the woken task list under the bucket lock and performs the wakes after dropping it (R4-R1-5).
 
 Safe points, cancellation, quiescence (R2-R1-6):
 1. Safe points: syscall entry, syscall exit, interrupt return to user, park entry and exit, and explicit checks in long kernel loops; maximum interval SAFE_POINT_INTERVAL.
@@ -134,7 +134,7 @@ Safe points, cancellation, quiescence (R2-R1-6):
 3. Quiescence: quiesce_gen (05) increments at every safe point and every schedule; NMI handlers read it, never increment it. quiescence_wait and cancel send ipi_resched to each target CPU; the delivery and return path is itself a safe point. The tickless entry condition checks a global waiter count that these paths raise before recording generations; a CPU entering tickless with waiters above zero declines tickless and arms a SAFE_POINT_INTERVAL timer.
 4. Preemption: the kernel is preemptible at safe points; preempt_count is nonzero while any spinlock is held.
 
-RT latency contract (R2-R1-9): worst-case RT wake-to-run equals SAFE_POINT_INTERVAL plus the context switch; no hard real-time claim is made in R1, so THPCS 43.1 does not yet apply; the bound is qualified by row PC-20-5 (R7-R5-9).
+RT latency contract (R2-R1-9): worst-case RT wake-to-run equals SAFE_POINT_INTERVAL plus the context switch; no hard real-time claim is made in R1, so THPCS 43.1 does not yet apply; the bound is qualified: unthrottled, strictly-outranking wakes only; a throttled RT wake waits for the window to decay (order 100 ms), and a same-priority FIFO peer is not preempted (unbounded within its queue) (R8-R1b-4); the bound is qualified by row PC-20-5 (R7-R5-9).
 
 Tickless: a CPU with exactly one runnable task, no pending timers, no balancing work, and a zero waiter count stops programming periodic ticks; the timekeeper runs on the housekeeping CPU set (boot config). Housekeeping is the timekeeper only; buckets are per-CPU and drained by each CPU's kworker.
 
@@ -152,7 +152,7 @@ Complexity: enqueue, dequeue, pick O(log n); pull attempt O(k) in candidates; sw
 
 **Integration Points**
 Depends on: 05 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 10 (kernel, worker, and idle stacks). Permitted cycle (00): 20 and 40 (40 owns the WorkBucket and registers its drain entry point; this component owns the kworker executor and calls the drain).
-Depended on by: 25 (spawn, cancel, teardown stop), 30 (parks at safe points), 40 (kworkers execute buckets), 50 (completion wakes), 60 (futex wakes).
+Depended on by: 25 (spawn, cancel, teardown stop), 30 (parks at safe points), 40 (kworkers execute buckets), 50 (completion wakes), 60 (futex wakes)., 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn spawn(t: TaskConfig) -> Result<TaskId, KErr>

@@ -37,10 +37,19 @@ PageCache   = struct {
                                   // buckets; per-shard fill protocol identical to the
                                   // per-volume form (lookup, release, allocate and read,
                                   // re-take, checked insert with retain, one retry);
-                                  // LRU updated at eviction granularity under a coarse
-                                  // reclaim lock; inside domain in the 20 order; the
-                                  // fill never holds a shard lock across allocation
-                                  // or device I/O (R4-R2-4, R7-R2-12)
+                                  // the coarse reclaim lock is OUTSIDE the shard locks
+                                  // in the 20 order (page-cache class: coarse, then
+                                  // shard); the fill's checked-insert takes the shard
+                                  // lock then the coarse lock for the LRU insertion,
+                                  // in that order, never the reverse; the evictor takes
+                                  // the coarse lock then the victim's shard lock; the
+                                  // LRU insertion happens at fill completion (the
+                                  // eviction granularity applies to position updates,
+                                  // not insertion; R8-R2-8); PageCache is per-volume
+                                  // with per-volume shard arrays and per-volume LRU
+                                  // lists; inside domain in the 20 order; the fill
+                                  // never holds a shard lock across allocation or
+                                  // device I/O (R4-R2-4, R7-R2-12)
     frames:   LruList,             // eviction policy below; clean frames first, dirty
                                   // after writeback; charge is per-frame in 25's
                                   // counter, so sharding changes no charge rule
@@ -80,7 +89,7 @@ Cost: extent lookup and insert O(log n); read hit O(1) copy; writeback O(batch).
 
 **Integration Points**
 Depends on: 10 (page cache frames), 15 (accessors for fs_read and fs_write user copies; file-backed mapping; permitted cycle, 00: this document owns the page-cache fill interface called by the 15 File fault path; 15 owns the mapping interface called here), 25 (volume handles), 50 (device I/O, FUA ordering).
-Depended on by: 25 (image reads reach 25 only via 30's ImageSource composition), 30 (file ops at the composition point), 65 (config and log files).
+Depended on by: 25 (image reads reach 25 only via 30's ImageSource composition), 30 (file ops at the composition point), 65 (config and log files)., 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn vol_mount(dev: Handle) -> Result<Handle, KErr>          // write right on the

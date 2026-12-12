@@ -28,6 +28,8 @@ LogEvent    = struct {           // one structured log record: timestamp ns, sou
     payload:   [u8; 64],
     chain:     [u8; 32],
 }
+LogRec     = LogEvent             // the ring element type is the LogEvent record (defined above); N = 2048 = 256 KiB / 128 B (R8-R5-3)
+LogRec     = LogEvent             // the ring element type is the LogEvent record (defined above); N = 2048 = 256 KiB / 128 B (R8-R5-3)
 LogRing      = struct {           // pre-allocated at boot, 256 KiB
     ring:     [LogRec; N],        // fixed-size records, at most 128 B; bounded
     head:     AtomicU32,          // formatting; no allocation and no I/O on the write
@@ -60,6 +62,20 @@ Kbd         = struct {            // the kernel-side PS/2 driver contract lives 
 }
 
 Runtime      = struct {           // the user-space runtime every program runs on
+    clock:    ClockFastPath,     // the runtime hosts the clock fast path (30): the
+                                  // inline tsc_readout sequence (acquire-load of the
+                                  // seqlock, RDTSCP, field reads, re-check, retry per
+                                  // 30) as the documented fast path; the ABI code
+                                  // page's entry_clock_read veneer is retained for one
+                                  // ABI version; entry_getcpu uses RDTSCP's TSC_AUX
+                                  // per 05 (R8-R3-8)
+    clock:    ClockFastPath,     // the runtime hosts the clock fast path (30): the
+                                  // inline tsc_readout sequence (acquire-load of the
+                                  // seqlock, RDTSCP, field reads, re-check, retry per
+                                  // 30) as the documented fast path; the ABI code
+                                  // page's entry_clock_read veneer is retained for one
+                                  // ABI version; entry_getcpu uses RDTSCP's TSC_AUX
+                                  // per 05 (R8-R3-8)
     wrappers: [SysWrapper; 13],   // SysWrapper = struct { id: SyscallId, entry: fn
                                   // pointer with the 30-declared per-syscall signature
                                   // and effect } (owner: here; R7-R5-5 residual, R8-R5-0);
@@ -103,7 +119,7 @@ Cost: service start O(image size) per 25; supervision O(1) per event; console bl
 
 **Integration Points**
 Depends on: 25 (spawn, images, quota), 30 (ABI and the runtime's wrappers), 40 (console input platform path, time adjustments), 52 (the network service), 55 (config and log files), 60 (waits, events). Consumes Handoff data from 70 (framebuffer record; handoff-data class, 00).
-Depended on by: 80 (audit events feed the log; 80 calls log_write here).
+Depended on by: 80 (audit events feed the log; 80 calls log_write here)., 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn service_start(s: &Service) -> Result<Handle, KErr>
