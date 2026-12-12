@@ -20,6 +20,12 @@ PerfContract = struct {           // Appendix F field set (R1-R5-2)
     determinism:   String,        // or "not applicable" with a reason
     evidence:      EvidenceClass, // E0..E4 per CEP-SMT-01 section 9
     status:        enum { Draft, Measuring, Qualified, Failed },
+    // Appendix F fields carried per row, values inherited from 01/92 so each register
+    // line stays one row (R7-R5-7): owner, effects, target (KS-A, 01), isa (x86-64-v3
+    // plus the 01 mandatory list), toolchain (pinned Tether revision, 92 register),
+    // mem_bw, correctness and security contract pointers, wcet ("not applicable"
+    // except PC-40-1), taie/formal evidence pointers, bench_env (EnvRecord at first
+    // measurement), qual_state tracking status
 }
 
 Baseline     = struct {

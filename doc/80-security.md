@@ -23,6 +23,13 @@ DelegatedKey = struct {
                               // (R2-R4-1)
 // revoked: compiled-in revocation list, updated on rebuild
 
+OOM parameters (design parameters per the 90 boundary rule; R7-R5-12):
+| Parameter | Value |
+|---|---|
+| OOM_RESERVE | 64 MiB global free-memory reserve, reclaim entry trigger |
+| KILL_ENTRY_WINDOW | 500 ms of sustained stage-1/2 activity before kill entry |
+| KILL_DAMPEN_INTERVAL | 500 ms minimum interval between kills |
+
 EntropyPool  = struct {
     state:   CsprngState,         // ChaCha20-based DRBG
     estimate: AtomicU64,          // bits of entropy mixed, per the credit table below
@@ -45,7 +52,7 @@ Hardening baseline:
 3. KASLR of the kernel base applied by ksboot; user ASLR by the randomized load bias in 25; the fixed ABI pages are excluded and declared (30).
 4. Kernel stacks 16 KiB, interrupt stack 8 KiB, NMI stack 4 KiB, double-fault stack 4 KiB, all with guard pages (05, 40).
 5. No setuid mechanism; authority flows only through transfer-gated handles (25).
-6. All executable images are Ed25519-verified before mapping; image sections are private copies owned by the process, never page-cache aliases; unsigned code never executes (25).
+6. All executable images are Ed25519-verified before mapping; the manifest signature is O(1) in image size (per-verification, row PC-80-1a) while the section-digest pipeline is the per-MiB cost (SHA-256 with SHA-NI mandatory, row PC-80-1b; R7-R4-17); image sections are demand-copied or read-only image-frame mappings owned by the process, never page-cache aliases; unsigned code never executes (25, R7-R2-10).
 7. The IOMMU is mandatory; every device sits in its own DmaDomain attached before the controller is enabled; there is no identity window (50, 01).
 12. ABI page contents are declared non-secret (clock values, the cpu_online bitmap): the fixed vaddr is accepted because no secret is readable at a fixed vaddr, so the user-ASLR control is not needed for this surface (R7-R4-15). Secrets: key material lives in SecretHandle regions; zeroization uses volatile stores plus a compiler barrier the toolchain cannot remove (THPCS 34.9). Constant-time, per routine (THPCS 34.5, 34.6): Ed25519 verification operates on public keys and public signatures, so constant-time behavior is not required for it; the DRBG must not use secret-dependent table indices or branches, and the evidence plan (target, compiler, input classification, leakage model, analysis method) is due before the R1 milestone closes. Both ship on security boundaries; this is what is claimed about each (R1-R4-9).
 9. Entropy (executed by 40 per this policy): the credit table, the aperiodic-only interrupt credit, the sampled quantity, and the mixing construction are declared there; the runtime health-test failure rule (quarantine, audit, serve-until-reseed-bound then KErr::Busy, estimate reset at reseed) is specified in 40 and mirrored here as policy (R3-R4-6). RDRAND is mandatory (01); there is no RDRAND-absent fallback; the ksboot reduced-entropy exception is deleted as dead.
