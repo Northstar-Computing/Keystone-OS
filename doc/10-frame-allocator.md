@@ -9,8 +9,6 @@ FrameId     = u64                 // frame i covers [i*4096, i*4096+4096)
 Order       = u8                  // 0..=10; block size 4096 << order bytes, max 4 MiB
 DomainId    = u8                  // NUMA domain index, 0..=7
 
-FrameState  = enum { Free, Owned, Magazine(u8 /*cpu*/), Reclaim, Boot }
-
 FrameWord   = u64                 // the single atomic word per frame (R2-R2-1):
                                   // bits 56..63 state tag, bits 0..31 refc, bits 32..55
                                   // reserved: bits 32..39 may carry the split-owner Sub
@@ -50,7 +48,7 @@ PerCpuMag   = struct {
                                     // line), never sharing a line with the Domain lock,
                                     // the free lists, or `live` (R7-R2-1)
     len:      u8,
-    owned:    u32,                  // per-magazine owned count, private to one CPU,
+    owned:    u32,                  // per-magazine owned count, maintained to equal len exactly at every preemption-disabled boundary: a free-to-magazine insert increments both, a pop decrements both (R9-R2-5), private to one CPU,
                                     // plain reads/writes with preemption disabled
                                     // (R7-R2-1)
 }
@@ -58,19 +56,29 @@ Domain      = struct {
     spans:    Vec<BuddySpan>,
     edges:    Vec<EdgePool>,       // remainders, never coalesced
     buddy:    Buddy,
-    live:     AtomicI64,           // owned frames, line-padded; updated once per refill
+    live:     AtomicI64,           // frames not on the free lists or edge pools (owned plus magazine-resident), line-padded; updated once per refill
                                     // batch (increment by the batch size under the domain
                                     // lock) and once per batch drain, never per pop
-                                    // (R7-R2-1); atomic updates outside the domain lock
-    mags:     [PerCpuMag; NCPUS],  // per-CPU frame cache, capacity 32, each line-padded
+                                    // (R7-R2-1); a drain is frames leaving magazine
+                                    // space to the buddy or edge pools under the domain
+                                    // lock, decrementing len and owned together by
+                                    // the drained count (the owned == len identity
+                                    // holds at all four mutation points: pop, insert,
+                                    // drain, and refill (refill sets both to the batch
+                                    // count in one step; the magazine is empty at
+                                    // refill; R11-R2-1); the
+                                    // quiescent identity of invariant 5 is the state
+                                    // classification, not this counter (R8-R2-2);
+                                    // global free memory for 80's stage-0 OOM trigger is
+                                    // the sum over domains of (buddy free_count + edge
+                                    // pool count + the sum of magazine len), the formula
+                                    // named as the 80 stage-0 input; atomic updates
+                                    // outside the domain lock
+    mags:     [PerCpuMag; NCPUS],  // NCPUS = 64 maximum, the CpuId domain bound (00; R8-R5-3); per-CPU frame cache, capacity 32, each line-padded
 }
 Buddy       = struct {
     free:     [FreeList; 11],
     free_count: [AtomicI64; 11],
-}
-PerCpuMag   = struct {
-    frames:   [FrameId; 32],       // LIFO, local to one CPU
-    len:      u8,
 }
 DomainStats = struct {            // updated under the domain lock
     largest_free: [u8; 11],
@@ -89,6 +97,9 @@ Transition table (all transitions are single CAS operations on FrameWord; R2-R2-
 | (Owned, n) | (Owned, n-1) | drop_ref: single CAS; at zero the releasing CPU completes the free under the domain lock; a checked subtraction at refc 0 returns KErr::Invalid | release at domain unlock |
 | (Owned, 0) | (Reclaim, 0) | free: single CAS; a concurrent duplicate free fails the CAS and returns KErr::Invalid | Acquire on the CAS |
 | (Reclaim, 0) | (Free or Magazine, 0) | CAS winner completes free | release on list insert |
+| (Owned, 0) | (Sub, stamp=head low 8 bits) | split critical section, domain lock held | Acquire on the CAS |
+| (Sub, any) | (Free, 0) | last-drop free winner, before list insertion; covered frames re-enter solely inside the head's order-9 buddy/edge free path, never the magazine path (R11-R2-3: a magazine insertion would double-own a covered frame) | release on list insert |
+| (Sub, any) | any other | never; retain, drop_ref, and free on a Sub-tagged frame return KErr::Invalid | none |
 | (Boot, any) | any | never; boot frames are not allocatable | none |
 
 **Algorithm**
@@ -115,11 +126,11 @@ Worst case is O(max_order) through the buddy path; the magazine path is O(1). Sp
 3. A failed alloc leaves all counters, lists, pools, magazines, and metadata unchanged (enforcement: error; 92 row VP-10-1).
 4. Frames marked Boot are never returned by alloc; the boot allocator is retired before the first task-context allocation and later use panics. Boot-region retention: boot services code, boot services data, and loader data are marked Boot at handoff until the owning device is reset and its DmaDomain attached (70's quiescence step), then released (R2-R4-3) (enforcement: panic).
 5. The accounting identity `total = free + edges + magazines + owned` holds at every quiescent point (enforcement: audit; 92 row VP-10-3).
-6. For a split huge block the caller routes through the head FrameId carried by 15's Region.head only: every retain, drop, and free passes the head, the head is freed only when the last sub-mapping drops, the split operation elevates the head's refc to the live sub-mapping count in one stated step, and the last-drop free winner resets every covered frame's word (the word only; there is no head_of field) before list insertion (R3-R2-1, R4-R2-2). The split step additionally stamps every covered frame's word to the Sub state with the owning head's low bits in bits 32..39 (one CAS per covered frame inside the split critical section; the split already performs O(512) PTE writes, so the stamp is noise), and retain, drop_ref, and free on a Sub-tagged frame return KErr::Invalid, so the wrong-route is machine-detected (R7-R2-4) (enforcement: the Sub tag is Construct-enforced by the state machine itself, verified by 92 row VP-10-5; the caller's head-routing obligation remains Audit, checked by the Tether source audit).
+6. For a split huge block the caller routes through the head FrameId carried by 15's Region.head only: every retain, drop, and free passes the head, the head is freed only when the last sub-mapping drops, the split operation elevates the head's refc to the live sub-mapping count in one stated step, and the last-drop free winner resets every covered frame's word (the word only; there is no head_of field) before list insertion (R3-R2-1, R4-R2-2). The head frame itself is excluded from the Sub stamp: the head's word stays (Owned, elevated refc) so the head-routed retain, drop_ref, and free of invariant 6 remain valid; only the non-head covered frames carry the Sub tag (R9-R2-2; the transition table's Sub rows therefore never apply to a head word). The split step additionally stamps every covered non-head frame's word to the Sub state with the owning head's low bits in bits 32..39 (one CAS per covered frame inside the split critical section; the split already performs O(512) PTE writes, so the stamp is noise; the stamp is identically 0 for all R1 splits since order-9 heads are 512-frame aligned, and it is reserved-zero until a smaller split order exists; the head's own word is excluded and stays Owned — R9-R2-2), and retain, drop_ref, and free on a Sub-tagged frame return KErr::Invalid, so the wrong-route is machine-detected (R7-R2-4) (enforcement: the Sub tag is Construct-enforced by the state machine itself, verified by 92 row VP-10-5; the caller's head-routing obligation remains Audit, checked by the Tether source audit).
 
 **Integration Points**
 Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).
-Depended on by: 15 (alloc, free, retain, drop_ref), 20 (kernel, worker, and idle stacks), 25 (frame quotas, charged counter), 50 (pin frames), 52 (receive frames), 55 (page cache frames), 60 (grant references via retain).
+Depended on by: 15 (alloc, free, retain, drop_ref), 20 (kernel, worker, and idle stacks), 25 (frame quotas, charged counter), 50 (pin frames), 52 (receive frames), 55 (page cache frames), 60 (grant references via retain), 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn alloc(order: u8, dom: DomainId) -> Result<FrameId, KErr>

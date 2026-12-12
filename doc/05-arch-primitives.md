@@ -60,9 +60,15 @@ MsrSet = struct {                  // programmed at bring-up; owner of the value
                                   // getcpu fast path (30); RDTSCP is mandatory (01)
 }
 
+PioWidth    = enum { W8, W16, W32 }   // one of the three architecturally supported port
+                                  // I/O widths (owner: here); every pio call declares its
+                                  // width; a width mismatch with the device contract is
+                                  // a review-checked defect (R7-R5-5 residual, R8-R5-0;
+                                  // moved into Formal Definitions per R8-R5-10)
+
 BatchDesc = struct {              // shootdown batch, reference-counted
     range:    VRange,
-    full_as:  bool,               // above the 64-page threshold: single PCID flush
+    full_as:  bool,               // set by the initiator per 15's two-threshold policy: range above 64 pages AND above 25 percent of the AS's mapped_pages; single PCID flush (R8-R2-5)
     pcid:     u16,
     ack:      AtomicU32,          // remaining acknowledgements
 }
@@ -76,7 +82,7 @@ Per-profile ordering contract: KS-A (x86-64 TSO) release stores are ordered and 
 **Algorithm**
 `ipi_shootdown(cpus, batch)`: a self-targeted batch is applied synchronously on the initiator before the wait begins, with the initiator's acknowledgement counted before waiting (R2-R1-5). For each remaining target CPU, send the shootdown vector carrying a pointer to the shared BatchDesc; the receiving CPU applies INVPCID by PCID (or a full flush when full_as), decrements ack with a release store, and returns from the IPI. The initiator waits with interrupts enabled, holding no other lock, and returns Done when ack reaches zero. Cost O(k) in targets, O(1) per target, space O(1) per batch.
 
-`as_switch(next)`: KS-A loads CR3 with the target PCID; the NOFLUSH bit is set only when switching to an AS whose PCID has not been stolen or flushed since this CPU last ran it; otherwise the load flushes. KS-B loads TTBR0 with the ASID and the equivalent rule (R2-R3-9). Cost O(1).
+`as_switch(next)`: KS-A loads CR3 with the target PCID (for a PCID-less sentinel AS: allocate a fresh PCID first — from the 4096-entry table with one permanently reserved steal spare, 15 — and load with it, cross-referencing 15's 4095 live-AS cap; R11-R2-4); the NOFLUSH bit is set only when switching to an AS whose PCID has not been stolen or flushed since this CPU last ran it; otherwise the load flushes. KS-B loads TTBR0 with the ASID and the equivalent rule (R2-R3-9). Cost O(1).
 
 `context_switch_core(cur, next)`: infallible, `() -> ()`; the caller validates next (AS valid, ctx mapped) before entry, per the privileged-operation register. Sequence: with interrupts disabled, take the AS lock, set the incoming AS cpus bit, check flush_pending (flush if set), release the AS lock; save the outgoing context (XSAVEOPT for vector state sized from the boot CPU, callee-saved GPRs, the outgoing task's user GS base into its TaskCtx); load the incoming task's user GS base into KERNEL_GS_BASE; perform as_switch when the AS differs; restore the incoming context. The outgoing task is on_cpu and not wakeable until its ctx save completes; the subsequent enqueue or rq lock handoff is the release publication (THPCS 16.4). The switch portion runs with interrupts disabled; interrupts are re-enabled after (20 invariant 6) (R2-R2-5, R2-R1-15).
 
@@ -95,12 +101,12 @@ Complexity: all primitives O(1) except ipi_shootdown O(k) in targets. Space: fix
 2. A BatchDesc is alive until ack reaches zero; never reused while pending (enforcement: Construct, verified by 92 row VP-05-2).
 3. The ctx-save publication establishes happens-before for every later reader of TaskCtx (enforcement: Construct, verified by 92 row VP-05-3).
 4. IST stacks have guard pages below them and are never used by task context (enforcement: panic).
-5. KERNEL_GS_BASE two-interval rule: while the CPU is in ring 0, KGSB holds the user GS base of the context that will next run in ring 3 (the interrupted task, or the incoming task after a switch); while the CPU is in ring 3, and from the exit swapgs to the sysret, KGSB holds the per-CPU base; the entry and exit swapgs exchange the two (R3-R3-2). The NMI path performs no swapgs in either interval (enforcement: Construct, verified by 92 row VP-05-4).
+5. KERNEL_GS_BASE two-interval rule: while the CPU is in ring 0, KGSB holds the user GS base of the context that will next run in ring 3, or, on any task-termination path taken in ring 0 — the syscall exit branch (30) or the ring-3 exception-termination path (40) — the terminated task's base, which is dead-but-unread: no exit swapgs consumes it and the next context_switch_core overwrites it before any ring-3 return (R8-R3-11, R9-R3-4) (the interrupted task, or the incoming task after a switch); while the CPU is in ring 3, and from the exit swapgs to the sysret, KGSB holds the per-CPU base; the entry and exit swapgs exchange the two (R3-R3-2). The NMI path performs no swapgs in either interval (enforcement: Construct, verified by 92 row VP-05-4).
 6. The flush_pending handshake happens under the AS lock inside the switch; the initiator sets the flag under the AS lock before its first bitmap read (enforcement: Construct, verified by 92 row VP-15-3).
 
 **Integration Points**
 Depends on: none (consumes Handoff data from 70 at bring-up; handoff-data class, 00).
-Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, as_switch, fences), 20 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 30 (trampoline state, MsrSet), 40 (vectors, per-Cpu, timer_reprogram), 50 (fences, per-profile doorbell ordering), 52 (doorbell ordering).
+Depended on by: 15 (tlb_invalidate_local, ipi_shootdown, as_switch, fences), 20 (context_switch_core, ipi_resched, per-Cpu, quiesce_gen), 30 (trampoline state, MsrSet), 40 (vectors, per-Cpu, timer_reprogram), 50 (fences, per-profile doorbell ordering), 52 (doorbell ordering), 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn ipi_resched(cpu: CpuId) -> Result<(), KErr>

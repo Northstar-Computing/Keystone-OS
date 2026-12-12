@@ -9,7 +9,11 @@ Socket      = struct {
     id:       SockId,
     proto:    enum { Tcp, Udp },
     local:    EndPoint, remote: EndPoint,
-    state:    TcpState,           // TCP only; UDP sockets are always Ready
+    state:    TcpState,           // TcpState = enum { Closed, SynSent, SynRecv,
+                                  // Established, FinWait1, FinWait2, CloseWait,
+                                  // Closing, LastAck, TimeWait } (owner: here; R7-R5-5
+                                  // residual, R8-R5-0); TCP only; UDP sockets are
+                                  // always Ready
     rx:       BoundedQueue<FrameId>,  // page-cache-backed receive frames, cap 1024 frames;
                                   // every queued frame is charged to the owning
                                   // process's charged counter (25); ByteQuota is a
@@ -18,6 +22,10 @@ Socket      = struct {
     tx_q:     BoundedQueue<PinSet>,   // pinned user frames awaiting completion
     quota:    ByteQuota,          // per-socket sub-limit, default 4 MiB
 }
+IpAddr      = enum { V4([u8; 4]), V6([u8; 16]) }  // owner: here (R7-R5-5 residual)
+ByteQuota   = struct { bytes: u64, cap: u64 }  // per-socket sub-limit in bytes, default
+                                  // 4 MiB, a sub-limit inside the process frame quota
+                                  // (owner: here; R7-R5-5 residual, R8-R5-0)
 EndPoint    = struct { addr: IpAddr, port: u16 }
 FlowKey     = struct { src: IpAddr, dst: IpAddr, proto: u8, ports: (u16, u16) }
 // hashed by the NIC (Toeplitz over the FlowKey fields) to a queue through the RSS
@@ -56,13 +64,13 @@ Per-protocol validation table (R1-R4-19), checked in this order, each failure dr
 
 Header definitions per row: Ethernet header is the fixed 14 bytes; the full IPv4 header is IHL*4 bytes; the fixed IPv4 part is 20 bytes; the UDP header is 8 bytes (R2-R4-14).
 
-Send path (R4-R1-4): the submitting io_submit validates and pins the user pages (pinning stays on the submitting CPU); when the submitting CPU equals the flow CPU, the NetSend work executes inline in the caller's task context (validate, pin, build headers in the per-CPU scratch, offload bits, release-store doorbell) and the syscall returns, eliminating the deferral hop on the RSS-aligned common case; a cross-CPU send enqueues a NetSend deferred item to the flow CPU's kworker (R7-R3-5). Either way all socket state manipulation is flow-CPU only (invariant 5 holds: inline execution runs on the flow CPU); the kworker builds the segment headers from the socket state on the flow CPU (in the per-CPU header scratch, registered in the NIC's DmaDomain at ring creation, 50), requests the marked offloads, and posts the pinned set with a release-store doorbell (a barrier precedes the doorbell on KS-B, 05); completion drops the pins. All socket state manipulation is flow-CPU only, satisfying invariant 5. Congestion control: CUBIC. PC-52-2 now includes the deferral hop (90).
+Send path (R4-R1-4): the submitting io_submit validates and pins the user pages (pinning stays on the submitting CPU); when the submitting CPU equals the flow CPU, the NetSend work executes inline in the caller's task context (validate, pin, build headers in the per-CPU scratch, offload bits, release-store doorbell; the scratch use interval, header build through the doorbell store, bounded O(1), runs with preemption disabled — mirroring 10's magazine rule — so no safe point or kworker activation can interleave; the kworker holds the same rule, making the two contexts mutually exclusive by construction (R8-R3-5); a barrier precedes the doorbell on KS-B, 05) and the syscall returns, eliminating the deferral hop on the RSS-aligned common case; a cross-CPU send enqueues a NetSend deferred item to the flow CPU's kworker (R7-R3-5). Both paths perform identical accounting (R8-R3-4): the pinned set is enqueued in tx_q and charged against the socket's ByteQuota before the doorbell store; a quota- or queue-exceeded entry produces an error CQE (KErr::NoMem) for that entry at the point of the failed check per 50's per-entry failure rule — inline: the pre-doorbell check fires within the syscall, and the error CQE is published after 50's step-4 SQ head advance and before the syscall returns (R10-R3-3); deferred: the flow-CPU hop's check publishes the CQE at the deferred hop's completion (50 invariant 6; the deferred-path check is flow-CPU state probed after the syscall returns, so the CQE surfaces through the completion ring, never synchronously); completion dequeues the tx_q entry and drops the pins identically, so accounting is path-independent (R9-R3-5). Either way all socket state manipulation is flow-CPU only (invariant 5 holds: inline execution runs on the flow CPU); the kworker builds the segment headers from the socket state on the flow CPU (in the per-CPU header scratch, registered in the NIC's DmaDomain at ring creation, 50), requests the marked offloads, and posts the pinned set with a release-store doorbell; completion drops the pins (the KS-B barrier rule is stated once, in the inline-path parenthetical above; R11-R3-2). Congestion control: CUBIC. PC-52-2 now includes the deferral hop (90).
 
 Retransmission timers ride the flow CPU's timer heap; on `KErr::Busy` (heap full), the flow CPU falls back to a bounded periodic retransmission scan once per RTT estimate, which degrades timing but preserves reliability (declared degradation, R1-R3-16).
 
 IPv4 reassembly design (R4-R4-2, R5-R4-2, R5-R5-4): each partial datagram is keyed to the first fragment's RSS queue CPU; non-first fragments are handed to that CPU's kworker as deferred work, so one CPU owns each entry and the expiry timer is armed and cancelled locally (40's local-only rule). The expiry callback drops by TimerId and treats absence as already completed (idempotent). The table cap is 64 concurrent datagrams, the datagram cap 64 KiB, the expiry 30 s; per-entry and table-cap overflow drop and count. Any overlapping fragment is rejected and counted (reject-and-count; R5-R5-7). Frames are charged to the destination socket's owning process once the flow is resolvable, and to the kernel reassembly charge bucket declared in 25 (bounded by the caps, at most 4 MiB, counted against the kernel reserve) before that. The lock class is the page-cache class (a shared volume-independent table would take the per-CPU partition instead).
 
-Link delivery in R1 uses a statically configured next-hop gateway MAC recorded in the boot config, and the network time service is configured by IP address; ARP/NDP, ICMP, DHCP, and DNS are deferred to R2 with the deferral recorded in 01 (R7-R5-2). Link delivery in R1 uses a statically configured next-hop gateway MAC recorded in the boot config, and the network time service is configured by IP address; ARP/NDP, ICMP, DHCP, and DNS are deferred to R2 with the deferral recorded in 01 (R7-R5-2). Cost: parse O(1) per header with the chain bound; flow lookup O(1) hash; send path O(1) per segment plus the copy. Space: O(rx cap + tx queue) per socket.
+Link delivery in R1 uses a statically configured next-hop gateway MAC recorded in the boot config, and the network time service is configured by IP address; ARP/NDP, ICMP, DHCP, and DNS are deferred to R2 with the deferral recorded in 01 (R7-R5-2). Cost: parse O(1) per header with the chain bound; flow lookup O(1) hash; send path O(1) per segment plus the copy. Space: O(rx cap + tx queue) per socket.
 
 **Invariants**
 1. A frame handed to the stack is delivered to a socket queue, forwarded (not in R1), or dropped with a counter; never leaked, never double-enqueued (enforcement: audit).
@@ -73,7 +81,7 @@ Link delivery in R1 uses a statically configured next-hop gateway MAC recorded i
 
 **Integration Points**
 Depends on: 10 (receive frames), 25 (socket handles and queue charges), 15 (accessors for the recv copy), 40 (flow timers, deferred work), 50 (rings, completions, pinning, header scratch domain), 60 (socket readable events, waits), 05 (doorbell ordering, fences).
-Depended on by: 30 (socket ops), 65 (the network service). The time service supplies bounded step-monotonic adjustments to 40.
+Depended on by: 30 (socket ops), 65 (the network service). The time service supplies bounded step-monotonic adjustments to 40, 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn socket_create(proto: Proto, local: EndPoint) -> Result<Handle, KErr>

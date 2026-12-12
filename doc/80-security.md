@@ -23,18 +23,46 @@ DelegatedKey = struct {
                               // (R2-R4-1)
 // revoked: compiled-in revocation list, updated on rebuild
 
-OOM parameters (design parameters per the 90 boundary rule; R7-R5-12):
+```
+
+OOM parameters (design parameters per the 90 boundary rule; R7-R5-12, R8-R5-14):
+
 | Parameter | Value |
 |---|---|
 | OOM_RESERVE | 64 MiB global free-memory reserve, reclaim entry trigger |
 | KILL_ENTRY_WINDOW | 500 ms of sustained stage-1/2 activity before kill entry |
 | KILL_DAMPEN_INTERVAL | 500 ms minimum interval between kills |
 
+SecEvent    = struct {           // one audit record bound for the 65 structured log:
+                                  // class (verify-fail, revoke, oom-kill, iommu-violation,
+                                  // log-chain-break, entropy-state quarantine/reseed,
+                                  // kernel-log saturation, kworker overrun, watchdog
+                                  // removal, task-termination, service-failure,
+                                  // drain-failure, ro-wrap — the closed set of every LogRing
+                                  // writer's event classes: the verification path (25),
+                                  // grant ops (60), OOM (this doc), the IOMMU (50),
+                                  // the log chain (65), entropy (40), the log path
+                                  // itself (65), the kwokers (20), the watchdog drain
+                                  // (40, which owns the drain-failure class on its
+                                  // stalled-drain path), task termination (30/40
+                                  // exception paths), service failures (65) and
+                                  // read-only-volume wrap (the ro-wrap class, 65);
+                                  // checked at implementation by the payload-content
+                                  // review of R8-R4-4; R10-R4-1), actor ProcessId,
+                                  // detail payload with no secret material (R8-R4-4);
+                                  // owner: here (R7-R5-5 residual, R8-R5-0; moved into
+                                  // Formal Definitions per R8-R5-10; R9-R4-5)
+    class:     u8,                // the closed class set above (R11-R5-1: fields now
+                                  // explicit)
+    actor:     ProcessId,         // the acting process, 25
+    payload:   [u8; 48],          // class-specific detail, no secret material
+}
+
 EntropyPool  = struct {
     state:   CsprngState,         // ChaCha20-based DRBG
     estimate: AtomicU64,          // bits of entropy mixed, per the credit table below
 }
-```
+
 There is no Principal or CapSet type: authority flows only through handle rights with the transfer rule (25, 60). The ASLR and getrandom policy below is part of this document.
 
 **Algorithm**
@@ -42,7 +70,7 @@ Threat model (THPCS 34.2, with assets, objectives, entry points, and trust bound
 - Assets: process isolation, kernel integrity, secrets, availability of the console path, and availability of the OOM-protected set (init, console, log) and of any process holding a non-transferable resource; the OOM policy, the dampening counter, and the 500 ms kill-entry threshold are the DoS response surface (R7-R4-5).
 - Security objectives: unsigned code never executes; one process cannot read or write another process's memory; no process can consume unaccounted kernel memory; no process can force a kill of another process except by exhausting its own quota; the console path stays available (R2-R4-5, R7-R4-5).
 - Attacker capabilities: unprivileged user code, network input, file contents. Out of scope: physical access, firmware compromise above the Secure Boot chain, proximity side channels.
-- Entry points (the complete list): syscalls (30), page faults (15), the ABI pages (30), submission ring entries (50), network frames (52), on-disk metadata (55), the KEF image parser (25), ACPI table parsing (70), boot config (70), grant operations (60), the user-code exception vectors #DE, #BP, #OF, #AC, and #DB (40; R5-R3-1), the interrupt entry path (40 stub, reachable via device vectors and the IOAPIC platform path), the NMI discovery path (05, watchdog-reachable), the deferred-work bucket drain (40/20, exhaustion-reachable), the spawn grant-list and teardown composition points (30/25), the futex wait/wake user-address and user-word reads (60), the file read/write user-buffer copies (55), the platform device key-event queue reads (40, 65), and the UEFI boot-services interfaces consumed by ksboot (GOP mode, memory map, variable services; 70) (R7-R4-3, R7-R4-8, R7-R4-18).
+- Entry points (the complete list): syscalls (30), page faults (15), the ABI pages (30), submission ring entries (50), network frames (52), on-disk metadata (55), the KEF image parser (25), ACPI table parsing (70), boot config (70), grant operations (60), the user-code exception vectors #DE, #BP, #OF, #AC, and #DB (40; R5-R3-1), the interrupt entry path (40 stub, reachable via device vectors and the IOAPIC platform path), the NMI discovery path (05, watchdog-reachable), the deferred-work bucket drain (40/20, exhaustion-reachable), the spawn grant-list and teardown composition points (30/25), the futex wait/wake user-address and user-word reads (60), the file read/write user-buffer copies (55), the platform device key-event queue reads (40, 65), and the UEFI boot-services interfaces consumed by ksboot (GOP mode, memory map, variable services; 70), and the clock-adjustment values supplied by the network time service through sys_clock_ops (30/40/65), validated against the declared step bound and the forward-only step-monotonic rule (R7-R4-3, R7-R4-8, R7-R4-18, R8-R4-2).
 - Trust boundaries: user to kernel at the entry points above; device to kernel at the DmaDomain edge (50); disk to kernel at the mount validation edge (55).
 - R1 is single-operator, multi-process (01): a second local user is not in the R1 threat model; accounts and inter-user protection are deferred to R2 and recorded in 01.
 
@@ -54,23 +82,23 @@ Hardening baseline:
 5. No setuid mechanism; authority flows only through transfer-gated handles (25).
 6. All executable images are Ed25519-verified before mapping; the manifest signature is O(1) in image size (per-verification, row PC-80-1a) while the section-digest pipeline is the per-MiB cost (SHA-256 with SHA-NI mandatory, row PC-80-1b; R7-R4-17); image sections are demand-copied or read-only image-frame mappings owned by the process, never page-cache aliases; unsigned code never executes (25, R7-R2-10).
 7. The IOMMU is mandatory; every device sits in its own DmaDomain attached before the controller is enabled; there is no identity window (50, 01).
-12. ABI page contents are declared non-secret (clock values, the cpu_online bitmap): the fixed vaddr is accepted because no secret is readable at a fixed vaddr, so the user-ASLR control is not needed for this surface (R7-R4-15). Secrets: key material lives in SecretHandle regions; zeroization uses volatile stores plus a compiler barrier the toolchain cannot remove (THPCS 34.9). Constant-time, per routine (THPCS 34.5, 34.6): Ed25519 verification operates on public keys and public signatures, so constant-time behavior is not required for it; the DRBG must not use secret-dependent table indices or branches, and the evidence plan (target, compiler, input classification, leakage model, analysis method) is due before the R1 milestone closes. Both ship on security boundaries; this is what is claimed about each (R1-R4-9).
+8. ABI page contents are declared non-secret (clock values, the cpu_online bitmap): the fixed vaddr is accepted because no secret is readable at a fixed vaddr, so the user-ASLR control is not needed for this surface (R7-R4-15). Secrets: key material lives in SecretHandle regions; zeroization uses volatile stores plus a compiler barrier the toolchain cannot remove (THPCS 34.9). Constant-time, per routine (THPCS 34.5, 34.6): Ed25519 verification operates on public keys and public signatures, so constant-time behavior is not required for it; the DRBG must not use secret-dependent table indices or branches, and the evidence plan (target, compiler, input classification, leakage model, analysis method) is due before the R1 milestone closes. Both ship on security boundaries; this is what is claimed about each (R1-R4-9).
 9. Entropy (executed by 40 per this policy): the credit table, the aperiodic-only interrupt credit, the sampled quantity, and the mixing construction are declared there; the runtime health-test failure rule (quarantine, audit, serve-until-reseed-bound then KErr::Busy, estimate reset at reseed) is specified in 40 and mirrored here as policy (R3-R4-6). RDRAND is mandatory (01); there is no RDRAND-absent fallback; the ksboot reduced-entropy exception is deleted as dead.
 10. Speculative execution: on CPUs with architectural mitigations, no software thunking; otherwise retpoline-class mitigation at boot and it is recorded. Residual exposure is the exception record below, not a silent omission.
 
 Memory pressure policy, stages in order (R2-R4-11):
-0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve.
+0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve (the formula of 10: buddy free_count + edge pool count + magazine len per domain; in-flight page-cache fill frames are Owned and outside the formula's three terms (a fill parks across its device I/O, so quiescence does not imply zero in-flight fills); the formula therefore understates free memory by at most the bounded in-flight count and never overstates it (R10-R2-1, amended R11-R2-2).
 1. Reclaim clean page-cache frames (55): immediate, no I/O.
 2. Write back dirty page-cache frames within the bounded per-device budget (55).
 3. Kill-entry threshold: kill only when stages 1 and 2 cannot raise free memory above the reserve within 500 ms of sustained stage-1/2 activity. Victim selection (R3-R4-5): rank by absolute charged frames first, with charged over quota only as a secondary preference among near-equal consumers; the OOM-protected set (init, the console service, the log service) is skipped unless it is the only remaining candidate; ties break toward the longer-lived process; when no unprotected process has a nonzero charge, the policy records the condition and refuses to kill. The victim score draws on 25's charged counter, the single charge owner (mappings, pins, page-cache frames, kernel buffers including socket queues, and grant-held frames until freed); the highest-ranked victim is killed; the OOM audit event uses the pre-allocated LogRing write path (65), safe under exhaustion. Kill dampening: a minimum 500 ms interval between kills, a per-process kill counter in the audit record, and escalation to a forced reclaim before any second kill of the same process. The console path and the kernel reserve are protected by pre-reserved frames.
 
 Defense-in-depth decisions (THPCS 34.11, each recorded):
 - Stack canaries: adopted.
-- Kernel CFI: deferred pending target hardware; review tied to target matrix population.
+- Kernel CFI: deferred pending target hardware (exception record per THPCS 52.3, below in the exception table with all eight fields; R8-R4-10, R10-R4-3).
 - Read-only mappings of static data: adopted (W^X table immutable, 30).
 - Guard pages: adopted (item 4).
 - Hardened allocation (freed-frame scrubbing on release in debug builds): adopted for the debug matrix rows (91).
-- Address-space isolation above single AS: deferred with accounts to R2 (01).
+- Address-space isolation above single AS: deferred with accounts to R2 (01; exception record per THPCS 52.3, below in the exception table with all eight fields; R8-R4-10, R10-R4-3).
 
 Privileged operation register (THPCS 35.1; reviewer is the round record that covered the operation):
 
@@ -142,24 +170,40 @@ Exception records for DRBG constant-time evidence and R1 rollback deferral (THPC
 | Requirement | THPCS 34.5/34.6 | THPCS 48.3 |
 | Scope | the ChaCha20 DRBG permutation and seed-mixing path in 40 | the R1 fixed-root-volume boot chain |
 | Reason | evidence plan due at R1 close (INV-FS-3) | key-store volume with rollback protection deferred to R2 per 01 |
-| Risk | timing side channel on the DRBG state, bounded by RDRAND-sourced entropy and single-operator scope | substitution of an older still-validly-signed image pair; attacker needs volume write access |
+| Risk | a timing side channel on the DRBG state could let a local process predict its own and other processes' random outputs; bounded by single-operator scope, the source-level no-secret-index and no-secret-branch rule, and the evidence deadline at R1 close (R8-R4-8) | substitution of an older still-validly-signed image pair; attacker needs volume write access |
 | Compensating controls | source-level no-secret-index and no-secret-branch rule already stated | mount validation (55), single-operator scope, audit events on every verify, the ksboot version floor (70; R7-R4-11) |
+| Requirement | THPCS 34.7 (residual exposure documented) and hardening item 1 (SMAP brackets) | — |
+| Scope | the wider AC window of batch accessor brackets (30) during which ring-0 code including nested interrupt handlers runs with EFLAGS.AC=1 (R8-R3-2) | — |
+| Reason | per-entry brackets relaxed to one bracket per contiguous validated batch for batch throughput (R7-R3-2) | — |
+| Risk | kernel accesses to user memory inside the window are not SMAP-checked; nested ISR code inherits AC=1 | — |
+| Compensating controls | per-entry FixupTbl recovery independent of bracket width, ISRs perform no user-memory access (40), CR0.AM cleared so #AC cannot arise (R6-R3-1), single-operator deployment | — |
+| Expiration | R1 close | — |
+| Approving authority | the spec owner | — |
+| Approval | the round-8 round record (R10-R4-2 field completion) | — |
+| Requirement | THPCS 34.7 | Kernel CFI (80 item: deferred pending target hardware) |
+| Scope | kernel indirect-branch targets | address-space isolation above single AS |
+| Reason | target-hardware population pending (01) | R2 scope deferral with accounts kept (01) |
+| Risk | indirect-branch target substitution inside the kernel | cross-AS secret exposure above the single-AS model |
+| Compensating controls | the trust-store verify gate on every executed image, single-operator deployment | single-AS isolation active (15/50); multi-AS is R2 |
+| Expiration | 01 target-matrix population | R2 start |
+| Approving authority | the spec owner | the spec owner |
+| Approval | the round-10 round record (R10-R4-3) | the round-10 round record (R10-R4-3) |
 | Expiration | the R1 milestone close | R2 start |
 | Approving authority | the spec owner per 95 | the spec owner per 95 |
 | Approval | recorded in the round-7 round record | recorded in the round-7 round record |
 
-Audit: security events (image verification failures, grant revocations, OOM kills with dampening counters, entropy state, IOMMU violations, log chain breaks) go to the structured log (65) with bounded formatting; the write path is safe under failure and exhaustion (pre-allocated LogRing).
+Audit: security events (image verification failures, grant revocations, OOM kills with dampening counters, entropy state (counters and health-test status only), IOMMU violations, log chain breaks) go to the structured log (65) with bounded formatting; detail payloads and log records carry no secret material — no keys, no DRBG key or counter, no entropy samples, no raw memory contents (THPCS 34.10; enforcement: audit, payload-content review at implementation; R8-R4-4); the write path is safe under failure and exhaustion (pre-allocated LogRing).
 
 Algorithm complexity: not applicable (policy document; the checks above are the algorithm).
 
 **Invariants**
 1. No mapping is both writable and executable, checked at every mapping path: mmap, mprotect, image load, grant_map (enforcement: error KErr::Perm; restated by 15 invariant 2).
-2. No unsigned image is ever mapped executable; verification precedes mapping; image sections are private copies (enforcement: audit; 25 invariant 4).
+2. No unsigned image is ever mapped executable; verification precedes mapping; image sections are demand-copied private frames or read-only mappings of verified image frames owned by the process, never page-cache aliases (enforcement: audit; 25 invariant 4; R8-R4-5).
 3. Entropy is never served before the DRBG is seeded (enforcement: error KErr::Again).
 4. A revoked grant cannot be re-mapped; the epoch check rejects stale grants (enforcement: Construct, verified by 92 row VP-60-2; 60; R4-R5-5).
 5. Every privileged operation appears in the register above with reviewer and preconditions (enforcement: audit; the table is the artifact).
 6. The OOM kill target is computed only from recorded inputs (the charged and quota counters, the declared protected set, and process lifetime), never from unrecorded heuristics (R4-R4-9) (enforcement: audit).
-7. No exception is active without a record in the table above (enforcement: panic; the release gate refuses).
+7. No exception is active without a record in the table above; milestone-scoping deferrals recorded in 01's coverage table (its designed/deferred/non-goal dispositions) are owned by 01 and need no 80 record — 01 is the milestone-scoping owner, 80 the risk-exception owner (R11-R4-5; enforcement: panic; the release gate refuses).
 
 **Integration Points**
 Depends on: 01 (policy, mandatory features), 70 (feature checks, trust chain), 25 (grant model, quota), 15 (W^X), 50 (IOMMU), 65 (log).
