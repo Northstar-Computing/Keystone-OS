@@ -63,6 +63,9 @@ ImageId      = struct {
                                   // scope covers this image class (80's DelegatedKey
                                   // scoping, R2-R4-1)
     digest:    [u8; 32],
+    frames:    Vec<FrameId>,      // the verified image frame set, one reference per
+                                  // Bytes page, retained until teardown; the demand-copy
+                                  // mapping source (R7-R2-10)
 }
 ```
 KEF format (one grammar; KIF is the kernel section-set variant, 00). Sections are stored in table order, each 4 KiB aligned in the file; every permission-class boundary is 4 KiB aligned; sections are position-independent with a loader-applied bias (R2-R3-7):
@@ -91,7 +94,7 @@ Ordering claims in this document follow the 05 per-profile rule.
 `process_spawn(img: &dyn ImageSource, path, args, grants, quota)`:
 1. Read and fully validate the KEF image through ImageSource: signature over the manifest, per-Bytes-section digests, permission sanity (at most one x section; entry refers to it), alignment, and the pre-signature validation table (R3-R4-3): section count at most 64; per-section file_off and len bounded by the container length; vbase 4 KiB aligned, vbase plus len free of overflow, sections pairwise disjoint; ZeroFill sections carry no digest; the container is at most 64 MiB and the read buffer is charged to the spawning process's quota, with KErr::NoMem on breach. Any failure aborts before any mapping is created (transactionality; 92 row VP-25-1).
 2. Create Process, empty AS, handle table; remap the ABI pages at ABI_DATA_VA and ABI_CODE_VA (00) with their declared perms. For the console service, create the Handoff framebuffer Device region at a kernel-chosen vaddr outside the ASLR bias window, fixed per boot from the Handoff and recorded in the BootRecord (R5-R2-8).
-3. Copy every verified Bytes section into private anonymous frames charged to the process quota, map with the declared perms (validated at load: rx or rw, never wx; R3-R3-10); ZeroFill sections are mapped zero-filled; BSS needs no separate step (R2-R3-7). Each task also allocates a 16 KiB per-task kernel stack with a guard page below, quota-charged, recorded in TaskCtx as the kernel RSP and the first-run entry (R3-R3-1).
+3. Map Bytes sections demand-copied against the image record's verified frame set (R7-R2-10): the image record retains one reference per page of every Bytes section (the frames were read once for signature and digest verification); the loader maps each section read-only against the image frames with the declared r and x perms, writable pages marked for COW at first write (validated at load: rx or rw, never wx; R3-R3-10). A read fault maps the verified image frame itself read-only (no copy; x is preserved because the source frames are verified and never writable through any mapping); a write fault takes the 15 COW path (copy through the direct map, drop the image reference after the private copy installs). ZeroFill sections are mapped zero-filled; BSS needs no separate step (R2-R3-7). Each task also allocates a 16 KiB per-task kernel stack with a guard page below, quota-charged, recorded in TaskCtx as the kernel RSP and the first-run entry (R3-R3-1).
 4. Apply a randomized load bias (user ASLR): code, data, stack, and heap placed at randomized bases; the fixed ABI pages are excluded. The bias is drawn from the DRBG (40); if the DRBG is not yet seeded, spawn blocks until it is; a KErr::Busy draw (the DRBG quarantined past its reseed bound, 40) fails the spawn with that error, blocking reserved for the pre-first-seed case only (R4-R4-7).
 5. Create the initial task with the manifest entry; stack anonymous with a guard page below (THPCS 11.5).
 6. Transfer granted handles from the spawner with rights intersected by the spawner's rights; every grant requires the transfer right on the source handle.
@@ -107,13 +110,13 @@ Teardown on exit, fixed order, idempotent:
 5. Unmap the AS: drops mapping references; whole page-table tree freed; PCID flushed by shootdown (15).
 6. Free the image record; release the charged page-cache and kernel-buffer frames to the pool; return the child's unspent quota to the spawner, or to the init quota pool when the spawner is gone (R2-R4-8).
 
-Handle lookup O(1); spawn O(image size) for the copy; teardown O(slots + mappings). Space: O(table capacity + image size + quota).
+Handle lookup O(1); spawn O(validation) plus the digest pass (copies are demand-paged per fault); teardown O(slots + mappings). Space: O(table capacity + image size + quota).
 
 **Invariants**
 1. A handle value with a stale generation never resolves; generation is monotonic per slot and the slot retires at gen 2^31; at 4096 slots the table supports at least 4096 times 2^31 handle issuances before any retirement (R2-R5-13) (enforcement: Construct, verified by 92 row VP-25-2).
 2. Rights are never widened: a transferred handle carries at most the source rights; the transfer right is required for every grant (enforcement: error KErr::Perm).
 3. A process begins with exactly the handles passed at spawn; init receives the grant set enumerated in 65 (console out, console in, root volume, boot config, log drain) (R2-R4-16). No ambient authority; no setuid mechanism (enforcement: Audit: recorded in the first boot log records; R4-R5-5).
-4. Every executable mapping traces to a verified image record held by this process; image sections are private copies, never page-cache aliases (enforcement: audit; 80 restates).
+4. Every executable mapping traces to a verified image record held by this process; image sections are demand-copied private frames or read-only mappings of verified image frames, never page-cache aliases (enforcement: audit; 80 restates; R7-R2-10).
 5. An object is freed only after its refcount drains to zero (enforcement: Construct, verified by 92 row VP-25-3).
 6. Quota enforcement: allocations on behalf of a process check the frame budget and the charged counter; exceeding them returns KErr::NoMem to the caller, never a kill; reclaim releases the charge so quota recovers with the 80 stages. The charge follows the frame until it returns to the pool, whatever holds the reference: a frame's charge persists through grant references and is released only when the frame is freed; grant_create does not release the granter's charge and grant_revoke releases it at the reference drop (R3-R2-3) (enforcement: error).
 7. Teardown completes without waiting on unbounded device behavior: the reset path bounds the wait (enforcement: audit; 50 owns the bound).
@@ -131,4 +134,4 @@ fn handle_dup(h: Handle, rights: Rights) -> Result<Handle, KErr>   // rights sub
 ```
 
 **Known Limitations**
-No debugging or inspection interface in R1. Args are copied into the new AS once. Handle table capacity is fixed at 4096 with slot retirement; the bound is stated in invariant 1. Key rotation and delegated-key revocation require a rebuild; the compiled-in list is the mechanism (80, 92). The private-copy image load costs one copy per load, charged to the quota; this is the accepted price of removing the page-cache alias for code.
+No debugging or inspection interface in R1. Args are copied into the new AS once. Handle table capacity is fixed at 4096 with slot retirement; the bound is stated in invariant 1. Key rotation and delegated-key revocation require a rebuild; the compiled-in list is the mechanism (80, 92). The image load is demand-copied (R7-R2-10): only touched pages are ever copied, so spawn cost is O(validation) and the boot and composite objectives are not charged for never-executed text; eager copy would win only under a touch-all-then-exit workload profile, which is not the declared one. The image record's frame set is released at teardown after the last mapping drops.

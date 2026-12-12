@@ -26,7 +26,7 @@ Edge classes (R2-R5-1):
 2. Permitted-cycle register (THPCS 2.3; each entry names the interface each side owns and a one-line justification):
    - 20 and 40: 40 owns the WorkBucket and registers its drain entry point; 20 owns the kworker executor and calls the drain. Interrupt deferral requires both a producer-owned queue and a scheduler-owned execution entity.
    - 15, 55, 50, and 60 as the file-backed and shared-memory service group: 55 owns the page-cache fill interface called by the 15 File fault path; 50 owns the device I/O the fills ride on; 60 owns the grant objects read by the 15 Shared fault path; 15 owns the mapping interface called by 55 and 60. File-backed memory and shared memory require a cache owner, an I/O owner, an authority owner, and a mapping owner; the four form one service group and one init-order group.
-3. Handoff-data class: components consume 70's Handoff structures (memory map, ACPI data, framebuffer record, boot config) during 70's init sequence; this is data consumption, not a component call into 70, so no component lists 70 as a call dependency. Handle resolution and rights checks happen at the 30 composition point: 30 resolves handles through 25 and passes rights-checked parameters into 50 and 60, so no component calls upward.
+3. Handoff-data class: components consume 70's Handoff structures (memory map, ACPI data, framebuffer record, boot config) during 70's init sequence; this is data consumption, not a component call into 70, so no component lists 70 as a call dependency. Reference class (R7-R5-13): policy and standard references (01, 80, the registers) are listed under a separate References line in Integration Points, never under Depends on; the mirror rule applies to call edges and to the reference class symmetrically (if X references Y's policy, Y's Depended-on-by list may note it, and one-sided entries are reconciled at the same check; R7-R5-4). Handle resolution and rights checks happen at the 30 composition point: 30 resolves handles through 25 and passes rights-checked parameters into 50 and 60, so no component calls upward.
 
 Shared identifier and boundary types (single owner per type; all other documents reference, never redefine):
 
@@ -53,7 +53,11 @@ VolId    = u64    // monotonic (owner: 55)
 HandoffId = u64   // monotonic per boot, indexing Handoff records consumed at
                   // spawn and init (owner: 70; the Handoff struct is defined there)
 TaskConfig / TaskParam / WakeFlags  // (owner: 20)
-KErr     = enum { Fault, Invalid, Busy, NoMem, NoEnt, Perm, TimeOut, Again, ... } // frozen at R1
+KErr     = enum { Fault, Invalid, Busy, NoMem, NoEnt, Perm, TimeOut, Again } // exactly these eight variants at R1, closed and frozen; NoEnt is reserved for the R2 additive version (R7-R5-6)
+ProcessId = u64                  // monotonic per boot (owner: 25; R7-R5-5)
+ImageId   = struct               // the verified image record (owner: 25; R7-R5-5)
+UserPtr   = usize                // canonical user-half address; validity established
+                                  // only inside a fault-safe accessor bracket (owner: 15)
 ABI_DATA_VA  = 0x0000_5000_0000_0000   // fixed vaddr, user R, kernel RW alias (owner: here)
 ABI_CODE_VA  = 0x0000_5000_0000_1000   // fixed vaddr, user RX (owner: here)
 ```

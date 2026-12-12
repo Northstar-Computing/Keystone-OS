@@ -10,14 +10,24 @@ PerCpu = struct {
     cpu:       CpuId,
     current:   AtomicU64,          // current TaskId, published before interrupts on entry
     cur_kstack: *u8,              // current task's kernel stack top, published at
-                                  // context switch before user return; TSS.rsp0 is set
-                                  // to it at every switch, so ring-3-origin exceptions
-                                  // and syscalls enter on the current task's stack
-                                  // (R3-R3-1). There is no per-CPU trampoline stack and
-                                  // no IST for #PF.
+                                  // context switch before user return; 16-aligned by
+                                  // construction (stacks are 16 KiB and 16-aligned), so
+                                  // the syscall stub performs no alignment arithmetic;
+                                  // TSS.rsp0 is set to it at every switch, so
+                                  // ring-3-origin exceptions enter on the current task's
+                                  // stack via rsp0 (hardware) while syscalls enter on it
+                                  // via the stub's GS-base load (software; the syscall
+                                  // instruction itself switches no stack); the two entry
+                                  // mechanisms are distinct (R3-R3-1, R7-R3-11). There is
+                                  // no per-CPU trampoline stack and no IST for #PF.
     int_stack: *u8,               // per-CPU interrupt stack, 8 KiB, guard page below;
                                   // external IDT gates carry no IST selector: the stub
-                                  // performs the software depth-test switch (R4-R3-2)
+                                  // performs the software depth-test switch (R4-R3-2;
+                                  // nesting rationale: IST entries reset RSP to the IST
+                                  // base on every delivery, so same-IST nesting would
+                                  // clobber the outer frame; the software test costs two
+                                  // compare-and-branch on the non-nested common path and
+                                  // preserves nesting, R7-R3-12)
     nmi_stack: *u8,               // NMI stack, 4 KiB (IST2), guard page
     df_stack:  *u8,               // double-fault stack, 4 KiB (IST3), guard page
     quiesce_gen: AtomicU64,       // incremented at every safe point and schedule (20);

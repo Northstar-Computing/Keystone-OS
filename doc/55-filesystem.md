@@ -32,11 +32,18 @@ Txn         = struct {
 }
 
 PageCache   = struct {
-    lock:     RawSpin,             // per-volume page-cache lock; inside domain in the 20
-                                  // order; the fill never holds it across allocation
-                                  // or device I/O (R4-R2-4)
-    frames:   LruList,             // eviction policy below; clean frames first,
-                                  // dirty after writeback
+    locks:    [RawSpin; 16],      // 16 shard locks indexed by a bit-mix of (FileId,
+                                  // block_index), the same hashing idiom as 60's futex
+                                  // buckets; per-shard fill protocol identical to the
+                                  // per-volume form (lookup, release, allocate and read,
+                                  // re-take, checked insert with retain, one retry);
+                                  // LRU updated at eviction granularity under a coarse
+                                  // reclaim lock; inside domain in the 20 order; the
+                                  // fill never holds a shard lock across allocation
+                                  // or device I/O (R4-R2-4, R7-R2-12)
+    frames:   LruList,             // eviction policy below; clean frames first, dirty
+                                  // after writeback; charge is per-frame in 25's
+                                  // counter, so sharding changes no charge rule
     charged:  BTreeMap<ProcessId, i64>,  // derived diagnostic only: the authoritative
                                          // charge lives in 25's per-process counter;
                                          // this map is recomputed for reporting and is
@@ -82,6 +89,13 @@ fn fs_lookup(v: Handle, path: &Path) -> Result<Handle, KErr>
 fn fs_read(v: Handle, fh: Handle, off: u64, buf: UserPtr, len: u32) -> Result<u32, KErr>
 fn fs_write(v: Handle, fh: Handle, off: u64, buf: UserPtr, len: u32) -> Result<u32, KErr>
 fn fs_fsync(v: Handle, fh: Handle) -> Result<(), KErr>
+fn fs_create(v: Handle, parent: Handle, name: &[u8], kind: InodeKind) -> Result<Handle, KErr>
+fn fs_unlink(v: Handle, h: Handle) -> Result<(), KErr>
+fn fs_rename(v: Handle, h: Handle, parent: Handle, name: &[u8]) -> Result<(), KErr>  // the COW
+                                  // transaction above covers both parents
+fn fs_readdir(v: Handle, dir: Handle, buf: UserPtr, len: u32) -> Result<u32, KErr>
+                                  // InodeKind = enum { File, Dir, Symlink } per the
+                                  // Inode.kind domain (R7-R5-3)
 ```
 
 **Known Limitations**
