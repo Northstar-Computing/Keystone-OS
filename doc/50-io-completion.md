@@ -86,7 +86,7 @@ Cost: submission O(n) in batch size, O(1) per entry; completion O(1) per entry p
 
 **Integration Points**
 Depends on: 10 (frames), 15 (pin, unpin, direct map, accessors for the SQE copy), 25 (ring ownership, rights), 40 (MSI-X, deferred work), 60 (event handles, waits), 05 (fences, per-profile doorbell ordering). Handle resolution at the 30 composition point (00).
-Depended on by: 52 (net ops ride the same rings), 55 (page cache fill and writeback), 30 (entry)., 70 (init, bring-up call)
+Depended on by: 52 (net ops ride the same rings), 55 (page cache fill and writeback), 30 (entry), 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn io_ring_create(cap: RingCap) -> Result<Handle, KErr>

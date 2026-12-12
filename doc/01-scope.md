@@ -51,7 +51,7 @@ Release evidence mapping (THPCS 48.1). R1 is an engineering milestone, not a shi
 | Artifact integrity and rollback | deferred to R2 (recorded below) |
 
 **Algorithm**
-Coverage audit procedure: for each of the 41 inventory sections, the table below records one disposition: designed (owning document), deferred to Rn (with a recorded reason), or non-goal (with a recorded reason). The audit is O(n) over the sections, O(1) space. A section may not be silently absent; a missing row fails the documentation pipeline (enforcement: panic).
+Coverage audit procedure: for each of the 41 inventory sections (the requirements inventory domain is sections 1-41; section 0 is the preamble and the glossary is reference material, both excluded by this rule — R10-R5-6), the table below records one disposition: designed (owning document), deferred to Rn (with a recorded reason), or non-goal (with a recorded reason). The audit is O(n) over the sections, O(1) space. A section may not be silently absent; a missing row fails the documentation pipeline (enforcement: panic).
 
 **Invariants**
 1. Every inventory section has a disposition row (enforcement: panic in the documentation pipeline).

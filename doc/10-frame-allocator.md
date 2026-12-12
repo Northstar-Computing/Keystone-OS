@@ -61,7 +61,10 @@ Domain      = struct {
                                     // lock) and once per batch drain, never per pop
                                     // (R7-R2-1); a drain is frames leaving magazine
                                     // space to the buddy or edge pools under the domain
-                                    // lock (decrement by the drained count); the
+                                    // lock, decrementing len and owned together by
+                                    // the drained count (the owned == len identity
+                                    // holds at all three mutation points: pop, insert,
+                                    // drain; R10-R2-6); the
                                     // quiescent identity of invariant 5 is the state
                                     // classification, not this counter (R8-R2-2);
                                     // global free memory for 80's stage-0 OOM trigger is
@@ -125,7 +128,7 @@ Worst case is O(max_order) through the buddy path; the magazine path is O(1). Sp
 
 **Integration Points**
 Depends on: 05 (per-CPU areas, quiesce_gen). Consumes Handoff data from 70 (memory map, region retention table; handoff-data class, 00).
-Depended on by: 15 (alloc, free, retain, drop_ref), 20 (kernel, worker, and idle stacks), 25 (frame quotas, charged counter), 50 (pin frames), 52 (receive frames), 55 (page cache frames), 60 (grant references via retain)., 70 (init, bring-up call)
+Depended on by: 15 (alloc, free, retain, drop_ref), 20 (kernel, worker, and idle stacks), 25 (frame quotas, charged counter), 50 (pin frames), 52 (receive frames), 55 (page cache frames), 60 (grant references via retain), 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn alloc(order: u8, dom: DomainId) -> Result<FrameId, KErr>

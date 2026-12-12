@@ -42,9 +42,16 @@ SecEvent    = struct {           // one audit record bound for the 65 structured
                                   // class (verify-fail, revoke, oom-kill, iommu-violation,
                                   // log-chain-break, entropy-state quarantine/reseed,
                                   // kernel-log saturation, kworker overrun, watchdog
-                                  // removal — the closed set of every LogRing writer's
-                                  // event classes, checked at implementation by the
-                                  // payload-content review of R8-R4-4), actor ProcessId,
+                                  // removal, task-termination, service-failure,
+                                  // drain-failure — the closed set of every LogRing
+                                  // writer's event classes: the verification path (25),
+                                  // grant ops (60), OOM (this doc), the IOMMU (50),
+                                  // the log chain (65), entropy (40), the log path
+                                  // itself (65), the kwokers (20), the watchdog drain
+                                  // (40), task termination (30/40 exception paths),
+                                  // service failures and read-only-volume wrap (65);
+                                  // checked at implementation by the payload-content
+                                  // review of R8-R4-4; R10-R4-1), actor ProcessId,
                                   // detail payload with no secret material (R8-R4-4);
                                   // owner: here (R7-R5-5 residual, R8-R5-0; moved into
                                   // Formal Definitions per R8-R5-10; R9-R4-5)
@@ -73,18 +80,18 @@ Hardening baseline:
 10. Speculative execution: on CPUs with architectural mitigations, no software thunking; otherwise retpoline-class mitigation at boot and it is recorded. Residual exposure is the exception record below, not a silent omission.
 
 Memory pressure policy, stages in order (R2-R4-11):
-0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve.
+0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve (the formula of 10: buddy free_count + edge pool count + magazine len per domain; in-flight page-cache fill frames — shard-published but not yet LRU-inserted, 55 — count as free only at quiescence; R10-R2-1).
 1. Reclaim clean page-cache frames (55): immediate, no I/O.
 2. Write back dirty page-cache frames within the bounded per-device budget (55).
 3. Kill-entry threshold: kill only when stages 1 and 2 cannot raise free memory above the reserve within 500 ms of sustained stage-1/2 activity. Victim selection (R3-R4-5): rank by absolute charged frames first, with charged over quota only as a secondary preference among near-equal consumers; the OOM-protected set (init, the console service, the log service) is skipped unless it is the only remaining candidate; ties break toward the longer-lived process; when no unprotected process has a nonzero charge, the policy records the condition and refuses to kill. The victim score draws on 25's charged counter, the single charge owner (mappings, pins, page-cache frames, kernel buffers including socket queues, and grant-held frames until freed); the highest-ranked victim is killed; the OOM audit event uses the pre-allocated LogRing write path (65), safe under exhaustion. Kill dampening: a minimum 500 ms interval between kills, a per-process kill counter in the audit record, and escalation to a forced reclaim before any second kill of the same process. The console path and the kernel reserve are protected by pre-reserved frames.
 
 Defense-in-depth decisions (THPCS 34.11, each recorded):
 - Stack canaries: adopted.
-- Kernel CFI: deferred pending target hardware (exception record per THPCS 52.3: reason, risk, compensating controls, expiration at 01 target-matrix population, approving authority the spec owner, approval in the round-8 round record; R8-R4-10).
+- Kernel CFI: deferred pending target hardware (exception record per THPCS 52.3, below in the exception table with all eight fields; R8-R4-10, R10-R4-3).
 - Read-only mappings of static data: adopted (W^X table immutable, 30).
 - Guard pages: adopted (item 4).
 - Hardened allocation (freed-frame scrubbing on release in debug builds): adopted for the debug matrix rows (91).
-- Address-space isolation above single AS: deferred with accounts to R2 (01; exception record per THPCS 52.3 with the same field set, expiration at R2 start; R8-R4-10).
+- Address-space isolation above single AS: deferred with accounts to R2 (01; exception record per THPCS 52.3, below in the exception table with all eight fields; R8-R4-10, R10-R4-3).
 
 Privileged operation register (THPCS 35.1; reviewer is the round record that covered the operation):
 
@@ -158,14 +165,22 @@ Exception records for DRBG constant-time evidence and R1 rollback deferral (THPC
 | Reason | evidence plan due at R1 close (INV-FS-3) | key-store volume with rollback protection deferred to R2 per 01 |
 | Risk | a timing side channel on the DRBG state could let a local process predict its own and other processes' random outputs; bounded by single-operator scope, the source-level no-secret-index and no-secret-branch rule, and the evidence deadline at R1 close (R8-R4-8) | substitution of an older still-validly-signed image pair; attacker needs volume write access |
 | Compensating controls | source-level no-secret-index and no-secret-branch rule already stated | mount validation (55), single-operator scope, audit events on every verify, the ksboot version floor (70; R7-R4-11) |
+| Requirement | THPCS 34.7 (residual exposure documented) and hardening item 1 (SMAP brackets) | — |
 | Scope | the wider AC window of batch accessor brackets (30) during which ring-0 code including nested interrupt handlers runs with EFLAGS.AC=1 (R8-R3-2) | — |
 | Reason | per-entry brackets relaxed to one bracket per contiguous validated batch for batch throughput (R7-R3-2) | — |
 | Risk | kernel accesses to user memory inside the window are not SMAP-checked; nested ISR code inherits AC=1 | — |
-| Compensating controls | per-entry FixupTbl recovery independent of bracket width, ISRs perform no user-memory access (40), CR0.AM cleared so #AC cannot arise (R6-R3-1), single-operator deployment; expiration at R1 close, approving authority the spec owner, approval in the round-8 round record | — |
-| Scope | the wider AC window of batch accessor brackets (30) during which ring-0 code including nested interrupt handlers runs with EFLAGS.AC=1 (R8-R3-2) | — |
-| Reason | per-entry brackets relaxed to one bracket per contiguous validated batch for batch throughput (R7-R3-2) | — |
-| Risk | kernel accesses to user memory inside the window are not SMAP-checked; nested ISR code inherits AC=1 | — |
-| Compensating controls | per-entry FixupTbl recovery independent of bracket width, ISRs perform no user-memory access (40), CR0.AM cleared so #AC cannot arise (R6-R3-1), single-operator deployment; expiration at R1 close, approving authority the spec owner, approval in the round-8 round record | — |
+| Compensating controls | per-entry FixupTbl recovery independent of bracket width, ISRs perform no user-memory access (40), CR0.AM cleared so #AC cannot arise (R6-R3-1), single-operator deployment | — |
+| Expiration | R1 close | — |
+| Approving authority | the spec owner | — |
+| Approval | the round-8 round record (R10-R4-2 field completion) | — |
+| Requirement | THPCS 34.7 | Kernel CFI (80 item: deferred pending target hardware) |
+| Scope | kernel indirect-branch targets | address-space isolation above single AS |
+| Reason | target-hardware population pending (01) | R2 scope deferral with accounts kept (01) |
+| Risk | indirect-branch target substitution inside the kernel | cross-AS secret exposure above the single-AS model |
+| Compensating controls | the trust-store verify gate on every executed image, single-operator deployment | single-AS isolation active (15/50); multi-AS is R2 |
+| Expiration | 01 target-matrix population | R2 start |
+| Approving authority | the spec owner | the spec owner |
+| Approval | the round-10 round record (R10-R4-3) | the round-10 round record (R10-R4-3) |
 | Expiration | the R1 milestone close | R2 start |
 | Approving authority | the spec owner per 95 | the spec owner per 95 |
 | Approval | recorded in the round-7 round record | recorded in the round-7 round record |

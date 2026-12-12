@@ -111,7 +111,7 @@ Cost: service start O(image size) per 25; supervision O(1) per event; console bl
 
 **Integration Points**
 Depends on: 25 (spawn, images, quota), 30 (ABI and the runtime's wrappers), 40 (console input platform path, time adjustments), 52 (the network service), 55 (config and log files), 60 (waits, events). Consumes Handoff data from 70 (framebuffer record; handoff-data class, 00).
-Depended on by: 80 (audit events feed the log; 80 calls log_write here)., 70 (init, bring-up call)
+Depended on by: 80 (audit events feed the log; 80 calls log_write here), 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn service_start(s: &Service) -> Result<Handle, KErr>

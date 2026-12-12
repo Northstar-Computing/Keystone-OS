@@ -67,11 +67,11 @@ AddressSpace = struct {
                                  // the same flush on every CPU in the victim's AS.cpus;
                                  // the victim is set PCID-less (sentinel) and marked
                                  // flush_pending, and allocates a fresh PCID at its next
-                                 // switch; the live-address-space limit is 4096 and
+                                 // switch; the live-address-space limit is 4095 (one PCID of the 4096 is permanently reserved as the steal spare, R9-R2-3/R10-R2-4) and
                                  // as_create beyond it returns KErr::Busy (R3-R1-8)
     flush_pending: AtomicBool,   // set by initiators under the AS lock; checked under
                                  // the AS lock inside the switch (05)
-    switch_seq: AtomicU64,       // per-AS LRU stamp for PCID stealing (u64: no realistic wrap, 8 B per AS, 32 KiB at the 4096 AS cap; R8-R2-11), written under
+    switch_seq: AtomicU64,       // per-AS LRU stamp for PCID stealing (u64: no realistic wrap, 8 B per AS, 32 KiB at the 4095 AS cap; R8-R2-11, R10-R2-4), written under
                                  // the AS lock already taken inside context_switch_core
                                  // (05): one extra store per switch, no extra lock; the
                                  // steal takes the victim's AS lock (bounded section:
@@ -140,7 +140,7 @@ Fault cost: O(log n) single lookup for Anon; lookup plus revalidation for File a
 
 **Integration Points**
 Depends on: 10 (alloc, free, retain, drop_ref), 05 (tlb_invalidate_local, ipi_shootdown, as_switch, BatchDesc, fences). Permitted cycles (00): 15 and 55 (55 owns the page-cache fill interface called by the File fault path; this document owns the mapping interface called by 55); 15 and 60 (60 owns the grant objects read by the Shared fault path; this document owns the mapping install called by 60's grant_map and revoke).
-Depended on by: 25 (AS creation and teardown), 30 (mmap family), 50 (page pinning), 52 (loopback), 55 (file-backed mapping), 60 (grant mapping)., 70 (init, bring-up call)
+Depended on by: 25 (AS creation and teardown), 30 (mmap family), 50 (page pinning), 52 (loopback), 55 (file-backed mapping), 60 (grant mapping), 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn as_create() -> Result<AddressSpace, KErr>

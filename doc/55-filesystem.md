@@ -94,7 +94,7 @@ Cost: extent lookup and insert O(log n); read hit O(1) copy; writeback O(batch).
 
 **Integration Points**
 Depends on: 10 (page cache frames), 15 (accessors for fs_read and fs_write user copies; file-backed mapping; permitted cycle, 00: this document owns the page-cache fill interface called by the 15 File fault path; 15 owns the mapping interface called here), 25 (volume handles), 50 (device I/O, FUA ordering).
-Depended on by: 25 (image reads reach 25 only via 30's ImageSource composition), 30 (file ops at the composition point), 65 (config and log files)., 70 (init, bring-up call)
+Depended on by: 25 (image reads reach 25 only via 30's ImageSource composition), 30 (file ops at the composition point), 65 (config and log files), 70 (init, bring-up call)
 Signatures at the boundary:
 ```text
 fn vol_mount(dev: Handle) -> Result<Handle, KErr>          // write right on the
