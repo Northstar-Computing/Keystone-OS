@@ -9,7 +9,11 @@ Socket      = struct {
     id:       SockId,
     proto:    enum { Tcp, Udp },
     local:    EndPoint, remote: EndPoint,
-    state:    TcpState,           // TCP only; UDP sockets are always Ready
+    state:    TcpState,           // TcpState = enum { Closed, SynSent, SynRecv,
+                                  // Established, FinWait1, FinWait2, CloseWait,
+                                  // Closing, LastAck, TimeWait } (owner: here; R7-R5-5
+                                  // residual, R8-R5-0); TCP only; UDP sockets are
+                                  // always Ready
     rx:       BoundedQueue<FrameId>,  // page-cache-backed receive frames, cap 1024 frames;
                                   // every queued frame is charged to the owning
                                   // process's charged counter (25); ByteQuota is a
@@ -18,6 +22,10 @@ Socket      = struct {
     tx_q:     BoundedQueue<PinSet>,   // pinned user frames awaiting completion
     quota:    ByteQuota,          // per-socket sub-limit, default 4 MiB
 }
+IpAddr      = enum { V4([u8; 4]), V6([u8; 16]) }  // owner: here (R7-R5-5 residual)
+ByteQuota   = struct { bytes: u64, cap: u64 }  // per-socket sub-limit in bytes, default
+                                  // 4 MiB, a sub-limit inside the process frame quota
+                                  // (owner: here; R7-R5-5 residual, R8-R5-0)
 EndPoint    = struct { addr: IpAddr, port: u16 }
 FlowKey     = struct { src: IpAddr, dst: IpAddr, proto: u8, ports: (u16, u16) }
 // hashed by the NIC (Toeplitz over the FlowKey fields) to a queue through the RSS

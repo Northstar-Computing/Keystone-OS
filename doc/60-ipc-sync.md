@@ -74,6 +74,10 @@ Depends on: 10 (grant references via retain), 15 (grant mapping, shootdown unmap
 Depended on by: 30 (wait ops), 50 (completion waits), 52 (socket readable events), 65 (services).
 Signatures at the boundary:
 ```text
+WaitOutcome  = enum { Woken, TimedOut, ValueChanged }  // wait_compare result before
+                                  // KErr mapping: ValueChanged returns KErr::Again,
+                                  // TimedOut maps KErr::TimeOut (owner: here; R7-R5-5
+                                  // residual, R8-R5-0)
 fn wait_compare(addr: UserPtr, expected: u64, timeout: u64) -> Result<WaitOutcome, KErr>
 fn wake(addr: UserPtr, count: u32) -> Result<u32, KErr>
 fn event_create(auto: bool) -> Result<Handle, KErr>

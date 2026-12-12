@@ -148,6 +148,10 @@ Exception records for DRBG constant-time evidence and R1 rollback deferral (THPC
 | Approving authority | the spec owner per 95 | the spec owner per 95 |
 | Approval | recorded in the round-7 round record | recorded in the round-7 round record |
 
+SecEvent    = struct {           // one audit record bound for the 65 structured log:
+                                  // class (verify-fail, revoke, oom-kill, iommu-violation,
+                                  // log-chain-break), actor ProcessId, detail payload
+                                  // (owner: here; R7-R5-5 residual, R8-R5-0)
 Audit: security events (image verification failures, grant revocations, OOM kills with dampening counters, entropy state, IOMMU violations, log chain breaks) go to the structured log (65) with bounded formatting; the write path is safe under failure and exhaustion (pre-allocated LogRing).
 
 Algorithm complexity: not applicable (policy document; the checks above are the algorithm).

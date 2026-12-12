@@ -26,6 +26,41 @@ WorkBucket  = struct {           // bounded Vyukov MPMC ring (R7-R1b-3): a slot 
                                   // visibility authority (R7-R1b-3)
 }
 DeferredWork = struct { fn_ptr: fn(ctx: &WorkCtx), ctx: WorkCtx }
+WorkCtx      = struct {           // the fixed-size context record carried with every
+                                  // deferred item: one tagged union of { DmaC { ring,
+                                  // cid }, Timer { ev: TimerEvent }, NetRx { frame },
+                                  // Klog { rec } } with a declared size budget of 64 B,
+                                  // no allocation at enqueue (owner: here; R7-R5-5
+                                  // residual, R8-R5-0)
+    tag:       u8,
+    payload:   [u8; 56],
+}
+IrqId        = u8                 // registered interrupt line identity: the tuple
+                                  // (vector, device) recorded at registration; the IrqId
+                                  // is the vector for MSI-X and the mapped IOAPIC GSI for
+                                  // the platform path (owner: here)
+WcetBound    = u64                // ns; the declared worst-case execution-time bound of
+                                  // a registered ISR, verified at qualification (90 rows
+                                  // PC-40-1/PC-40-2; owner: here, mirrored in 90)
+TimerKind    = enum { OneShot, OnIdle }  // the TimerEvent.kind domain (owner: here)
+ClockKind    = enum { Tsc }        // the ClockSource.kind domain (owner: here); KS-B
+                                  // will add Gtimer, unimplemented
+TimerTarget  = enum { Task(TaskId), Flow(SockId), Kernel }  // the TimerEvent.target
+                                  // domain (owner: here)
+CsprngState  = struct {           // the ChaCha20 DRBG state: key and counter block,
+                                  // 512-bit seed material, reseed counter and deadline
+                                  // (owner: 80; the 40 pool is an instance; R7-R5-5)
+    key:       [u8; 32],
+    counter:   u64,
+    reseed_at: u64,               // monotonic ns deadline
+}
+HealthTests  = struct {           // RDRAND startup and continuous health tests per 01:
+                                  // repetition count test and adaptive proportion test
+                                  // state (NIST SP 800-90B 2.5.4 class), owner: here
+    rct_state: u32,
+    apt_state: u32,
+    apt_wins:  [u8; 512],
+}
 
 TimerEvent  = struct {
     id:        TimerId,

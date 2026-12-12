@@ -19,6 +19,15 @@ RestartPolicy = struct {          // dampening: backoff doubles from 1 s to 60 s
 }                                 // escalation applies only when the exit cause was an
                                   // OOM kill (R2-R4-12)
 
+LogEvent    = struct {           // one structured log record: timestamp ns, source
+                                  // DocId, event class, fixed 64 B payload slot, chain
+                                  // sha256(prev) (owner: here; R7-R5-5 residual)
+    ts:        u64,
+    src:       u8,
+    class:     u8,
+    payload:   [u8; 64],
+    chain:     [u8; 32],
+}
 LogRing      = struct {           // pre-allocated at boot, 256 KiB
     ring:     [LogRec; N],        // fixed-size records, at most 128 B; bounded
     head:     AtomicU32,          // formatting; no allocation and no I/O on the write
@@ -51,7 +60,10 @@ Kbd         = struct {            // the kernel-side PS/2 driver contract lives 
 }
 
 Runtime      = struct {           // the user-space runtime every program runs on
-    wrappers: [SysWrapper; 13],   // one per published syscall (30), exact signatures
+    wrappers: [SysWrapper; 13],   // SysWrapper = struct { id: SyscallId, entry: fn
+                                  // pointer with the 30-declared per-syscall signature
+                                  // and effect } (owner: here; R7-R5-5 residual, R8-R5-0);
+                                  // one per published syscall (30), exact signatures
     heap:      *Heap,             // user heap on sys_map with an explicit bump-plus-free
                                   // list allocator per THPCS 9.1; minimum block 64 B,
                                   // arena grown by sys_map in 256 KiB steps

@@ -84,6 +84,10 @@ NMI discovery path: the NMI handler is GS-free end to end (R3-R3-3). The NMI stu
 
 `timer_reprogram(deadline)`: KS-A writes the TSC-deadline value to MSR 0x6E0 with a release store (the mode is mandatory, 01); KS-B programs the architectural timer. Called by 40's timer programming path; cost O(1).
 
+PioWidth    = enum { W8, W16, W32 }   // one of the three architecturally supported port
+                                  // I/O widths (owner: here); every pio call declares its
+                                  // width; a width mismatch with the device contract is
+                                  // a review-checked defect (R7-R5-5 residual, R8-R5-0)
 `pio(port, width, val)`: typed port-I/O abstraction for kernel-side platform device access (PS/2 at 0x60 and 0x64, serial); the only sanctioned ring-0 access class for port space (R3-R3-4). Cost O(1).
 
 Entry trampolines: the syscall trampoline is defined normatively in 30; the interrupt trampoline in 40; this component owns the per-CPU state, the descriptor tables, the MSRs, and the IST assignments they use (R3-R3-6).

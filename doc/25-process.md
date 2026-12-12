@@ -59,7 +59,11 @@ ImageSource  = trait {            // breaks the 25-to-55 call edge; 30 supplies 
 }
 ImageId      = struct {
     alg:       enum { Ed25519 },
-    key:       SigningKeyRef,      // the embedded root, or a delegated key whose usage
+    key:       SigningKeyRef,      // SigningKeyRef = enum { Root, Delegated(usize) },
+                                  // an index into the compiled-in trust store resolved
+                                  // at verify time (80 TrustStore; owner: 80; R7-R5-5
+                                  // residual, R8-R5-0); the embedded root, or a
+                                  // delegated key whose usage
                                   // scope covers this image class (80's DelegatedKey
                                   // scoping, R2-R4-1)
     digest:    [u8; 32],

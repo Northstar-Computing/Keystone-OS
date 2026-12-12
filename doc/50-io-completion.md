@@ -37,7 +37,11 @@ Cqe         = struct { result: RetWord, user_tag: u64 }   // RetWord per 00 (R7-
 DmaDomain   = struct {            // created and mapped before the controller is enabled;
                                  // there is no identity mapping window in R1
     dev:     PciAddr,
-    arena:   IovaArena,           // per-device IOVA arena: queues mapped at controller
+    arena:   IovaArena,           // IovaArena = struct { base: u64, end: u64,
+                                  // alloc: BTreeMap<VRange, FrameSet> }, the per-device
+                                  // allocator carved at ring and pool creation, static
+                                  // steady-state (owner: here; R7-R5-5 residual, R8-R5-0)
+: queues mapped at controller
                                   // init, receive frames at posting, header scratch at
                                   // ring creation, per-ring descriptor pools (PRP lists
                                   // and equivalents) carved at ring creation and
