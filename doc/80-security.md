@@ -40,10 +40,14 @@ EntropyPool  = struct {
 
 SecEvent    = struct {           // one audit record bound for the 65 structured log:
                                   // class (verify-fail, revoke, oom-kill, iommu-violation,
-                                  // log-chain-break, entropy-state quarantine/reseed),
-                                  // actor ProcessId, detail payload with no secret
-                                  // material (R8-R4-4); owner: here (R7-R5-5 residual,
-                                  // R8-R5-0; moved into Formal Definitions per R8-R5-10)
+                                  // log-chain-break, entropy-state quarantine/reseed,
+                                  // kernel-log saturation, kworker overrun, watchdog
+                                  // removal — the closed set of every LogRing writer's
+                                  // event classes, checked at implementation by the
+                                  // payload-content review of R8-R4-4), actor ProcessId,
+                                  // detail payload with no secret material (R8-R4-4);
+                                  // owner: here (R7-R5-5 residual, R8-R5-0; moved into
+                                  // Formal Definitions per R8-R5-10; R9-R4-5)
 ```
 There is no Principal or CapSet type: authority flows only through handle rights with the transfer rule (25, 60). The ASLR and getrandom policy below is part of this document.
 

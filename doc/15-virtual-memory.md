@@ -11,12 +11,6 @@ Design parameters (recorded here per the 90 boundary rule; R8-R2-5, R8-R5-12):
 | FULL_AS_THRESHOLD | 64 pages: pipelined per-page INVPCID below, full-PCID flush above (cost model: per-page INVPCID is pipelined; a full flush discards every translation in the PCID and forces refaults at DTLB fill cost) |
 | AS_FLUSH_SHARE | 25 percent of the AS's mapped_pages: full_as additionally requires the range to exceed this share, so a 65-page unmap inside a 4 GiB AS issues 65 pipelined INVPCIDs, not a full flush |
 
-Design parameters (recorded here per the 90 boundary rule; R8-R2-5, R8-R5-12):
-
-| Parameter | Value |
-|---|---|
-| FULL_AS_THRESHOLD | 64 pages: pipelined per-page INVPCID below, full-PCID flush above (cost model: per-page INVPCID is pipelined; a full flush discards every translation in the PCID and forces refaults at DTLB fill cost) |
-| AS_FLUSH_SHARE | 25 percent of the AS's mapped_pages: full_as additionally requires the range to exceed this share, so a 65-page unmap inside a 4 GiB AS issues 65 pipelined INVPCIDs, not a full flush |
 
 ```text
 VAddr       = usize               // canonical 48-bit; kernel higher half at 0xFFFF_8000_0000_0000
@@ -89,7 +83,14 @@ AddressSpace = struct {
                                  // lock at all (R8-R2-4); a CPU concurrently switching
                                  // into the victim AS after the steal reads
                                  // flush_pending under the AS lock inside
-                                 // context_switch_core and flushes (05 invariant 6) (R7-R2-8)
+                                 // context_switch_core and flushes (05 invariant 6).
+                                 // Spare PCID (R9-R2-3): one PCID of the 4096 is
+                                 // permanently reserved outside the stealable set, so
+                                 // a stolen victim always finds a free PCID at its
+                                 // next switch and never re-enters the steal path from
+                                 // inside context_switch_core (which runs with
+                                 // interrupts disabled and cannot perform the
+                                 // lock-free IPI-ack wait); the stealable set is 4095 (R7-R2-8)
     mapped_pages: AtomicU64,     // per-AS mapped-page count, maintained under the AS
                                  // lock at map and unmap; the AS_FLUSH_SHARE input
                                  // (R7-R2-9)
@@ -109,7 +110,7 @@ Page fault path (task context, per-CPU):
    - File shared: resolve through the page cache; install the PTE read-only at first fault; a write fault marks the page cache frame dirty (55) and re-installs the PTE writable (one fault per page, no dirty-bit harvest; R2-R2-7).
    - Shared: under the grant lock, validate grant liveness; a dead grant fails the fault with KErr::Fault (R5-R1-1, R5-R4-1). If live, the mapping retains one reference per page (the grant holds the creation references separately); the grant lock is released after the retain and before the step 4 AS-lock section, and a revoke racing the window is caught by the step 4 revalidation (R6-R4-6); map with the grant perm.
 3. COW on a write fault: route by region kind, never by a numeric refc trigger (R3-R2-5). A write fault on a File private region takes the COW path: split the range to 4 KiB first when the region is huge; copy the full page through the direct map with the source retained first; drop the shared reference only after the private copy is installed. A write fault on a File shared region marks the page cache frame dirty and re-installs the PTE writable. A write fault on a Shared region is a permission violation (the grant perm already excludes w where not granted) and returns KErr::Fault.
-4. Install and revalidate, File, Shared, and Image write faults only (the order-0 Anon and Image read faults install inside their single lock section, O(1) work with no allocation; R7-R2-5, R8-R2-6): under the AS lock, re-lookup the region covering the faulting vaddr; the region found must be the same region record as at step 1 (identity check; a different region covering the vaddr aborts and the instruction retries). If absent, changed, or no longer permitting the access, abort: release the AS lock, then free the allocated or copied frame and drop the transient retain with no lock held above the domain lock (R6-R2-7); return KErr::Fault. Otherwise install the PTE by a compare-and-swap from the non-present encoding; a concurrent resolver that loses the CAS releases the AS lock, then frees its own frame without dropping the shared reference, and retries the instruction. The winning CAS is the linearization point and the THPCS 16.4 publication point. This path handles ring-3 faults only (R4-R3-1): ring-0 faults inside a registered accessor fixup region returns through the fixup to the accessor's error path (KErr::Fault); ring-0 faults elsewhere are a kernel panic. This component owns the fault-safe accessors (R6-R1-2, R6-R5-1):
+4. Install and revalidate, File, Shared, Image write faults, and huge Anon faults only (the order-0 Anon and Image read faults install inside their single lock section, O(1) work with no allocation; the huge Anon fault of R8-R2-3 revalidates here after its lock-dropped fill; R7-R2-5, R8-R2-6, R9-R2-8): under the AS lock, re-lookup the region covering the faulting vaddr; the region found must be the same region record as at step 1 (identity check; a different region covering the vaddr aborts and the instruction retries). If absent, changed, or no longer permitting the access, abort: release the AS lock, then free the allocated or copied frame and drop the transient retain with no lock held above the domain lock (R6-R2-7); return KErr::Fault. Otherwise install the PTE by a compare-and-swap from the non-present encoding; a concurrent resolver that loses the CAS releases the AS lock, then frees its own frame without dropping the shared reference, and retries the instruction. The winning CAS is the linearization point and the THPCS 16.4 publication point. This path handles ring-3 faults only (R4-R3-1): ring-0 faults inside a registered accessor fixup region returns through the fixup to the accessor's error path (KErr::Fault); ring-0 faults elsewhere are a kernel panic. This component owns the fault-safe accessors (R6-R1-2, R6-R5-1):
 ```text
 fn copy_in<T>(src: UserPtr, len: usize, dst: &mut T) -> Result<(), KErr>
 fn copy_out<T>(src: &T, len: usize, dst: UserPtr) -> Result<(), KErr>
@@ -131,7 +132,7 @@ Fault cost: O(log n) single lookup for Anon; lookup plus revalidation for File a
 **Invariants**
 1. Regions in one AS are pairwise disjoint at every published point (enforcement: error, insert rejects overlaps with KErr::Invalid). map rejects a huge region whose vaddr is not 2 MiB-aligned or whose page count is not a multiple of 512 with KErr::Invalid, at the same validation point (R7-R2-14).
 2. No mapping has w and x both true, at every mapping path: mmap, mprotect, image load, grant_map (enforcement: error KErr::Perm; 80 restates).
-3. Every present PTE points to a frame for which the owner holds a reference: the mapping holds it for Anon and File; for Shared the mapping holds one per-page reference and the grant holds the creation references (R5-R4-1); split blocks route through the head (the caller passes the head to retain, drop_ref, and free, 10; R4-R2-2). Device mappings are Handoff MMIO ranges that are never allocatable and carry no frame and no reference (R4-R2-7) (enforcement: Construct, verified by 92 row VP-15-1).
+3. Every present PTE points to a frame for which the owner holds a reference: the mapping holds it for Anon, File, and post-COW Image regions; for read-only Image PTEs the image record holds the per-page reference and the mapping's reference begins after COW (25's demand-copy; R9-R2-4, R9-R4-4, verified by VP-15-1's Image conjunct); for Shared the mapping holds one per-page reference and the grant holds the creation references (R5-R4-1); split blocks route through the head (the caller passes the head to retain, drop_ref, and free, 10; R4-R2-2). Device mappings are Handoff MMIO ranges that are never allocatable and carry no frame and no reference (R4-R2-7) (enforcement: Construct, verified by 92 row VP-15-1).
 4. Region records are visible only under the AS lock; PTE installs are CAS with release semantics after the revalidation (enforcement: Construct, verified by 92 row VP-15-2, extended to fault-versus-unmap and fault-versus-revoke).
 5. unmap and mprotect return only after all target CPUs acknowledged invalidation for the range (enforcement: audit; the ack counter is the check).
 6. AS.cpus is a superset of CPUs holding stale translations, never a subset; updates are atomic, under the AS lock, before user return (enforcement: Construct, verified by 92 row VP-15-3).

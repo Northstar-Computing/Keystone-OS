@@ -37,19 +37,24 @@ PageCache   = struct {
                                   // buckets; per-shard fill protocol identical to the
                                   // per-volume form (lookup, release, allocate and read,
                                   // re-take, checked insert with retain, one retry);
-                                  // the coarse reclaim lock is OUTSIDE the shard locks
-                                  // in the 20 order (page-cache class: coarse, then
-                                  // shard); the fill's checked-insert takes the shard
-                                  // lock then the coarse lock for the LRU insertion,
-                                  // in that order, never the reverse; the evictor takes
-                                  // the coarse lock then the victim's shard lock; the
-                                  // LRU insertion happens at fill completion (the
-                                  // eviction granularity applies to position updates,
-                                  // not insertion; R8-R2-8); PageCache is per-volume
-                                  // with per-volume shard arrays and per-volume LRU
-                                  // lists; inside domain in the 20 order; the fill
-                                  // never holds a shard lock across allocation or
-                                  // device I/O (R4-R2-4, R7-R2-12)
+                                  // the coarse reclaim lock is OUTSIDE the shard
+                                  // locks in the 20 order (page-cache class: coarse,
+                                  // then shard; R8-R2-8, R9-R2-1: every path takes
+                                  // them in that order, never the reverse — no AB-BA
+                                  // pair exists); the fill's checked-insert commits
+                                  // under the shard lock alone, releases the shard
+                                  // lock, then takes the coarse lock for the LRU
+                                  // insertion in a coarse-only section (the inserted
+                                  // frame is already published; the evictor takes the
+                                  // coarse lock then the victim's shard lock, so both
+                                  // directions obey coarse-then-shard); the LRU
+                                  // insertion happens at fill completion (the eviction
+                                  // granularity applies to position updates, not
+                                  // insertion); PageCache is per-volume with
+                                  // per-volume shard arrays and per-volume LRU lists;
+                                  // inside domain in the 20 order; the fill never
+                                  // holds a shard lock across allocation or device I/O
+                                  // (R4-R2-4, R7-R2-12)
     frames:   LruList,             // eviction policy below; clean frames first, dirty
                                   // after writeback; charge is per-frame in 25's
                                   // counter, so sharding changes no charge rule

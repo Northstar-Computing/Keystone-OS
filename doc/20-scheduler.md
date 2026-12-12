@@ -52,8 +52,8 @@ RunQueue     = struct {
                                   // nodes (ve <= rq.vtime)
     rt:        [RtList; 32],      // FIFO or RR per task flag (R2-R1-8)
     nr_running: u64,
-    load:      AtomicU64,         // balancing metric: the weight sum of queued plus running tasks; a pull is authorized when (remote - local) * 100 >= BALANCE_THRESHOLD * remote, and an idle CPU (local load 0) always authorizes an idle pull (R8-R1b-7)
-    vtime:     u64,               // per-rq virtual clock, domain [0, 2^62): the advance rate is at most 1024/88 of real time and the uptime bound of 2^63 ns of real time keeps vtime below 2^62 with margin; the rollover horizon is recorded here as with the TSC in 40 (R8-R1b-6); advanced at the safe point by
+    load:      AtomicU64,         // balancing metric: the weight sum of queued plus running tasks; a pull is gated on remote > local and authorized when the signed delta (remote - local, computed in i128 to forbid u64 wraparound) satisfies delta * 100 >= BALANCE_THRESHOLD * remote (equivalently delta/remote >= threshold/100, no division on the hot path; R9-R1-3); an idle CPU (local load 0, delta = remote) always authorizes an idle pull (R8-R1b-7)
+    vtime:     u64,               // per-rq virtual clock, domain [0, 2^62): at the worst advance rate 1024/88 the horizon is 2^62 x 88/1024 ns ~ 12.6 years, so the platform obligation is a recorded uptime horizon of 10 years per boot (reboot cycle), keeping vtime below 2^62 with margin and the signed ve/vd comparisons well-defined (R8-R1b-6, R9-R1-1); advanced at the safe point by
                                   // delta_ns * 1024 / total_weight, min 1 when
                                   // total_weight > 0; not advanced while only the idle
                                   // task runs (R2-R1-11)
@@ -82,6 +82,7 @@ Design parameters (recorded here, per the 90 boundary rule; R2-R1-14):
 | RT_WINDOW | 1000 ms, 8 x 125 ms slots |
 | RT_LIMIT | 948 ms of RT per trailing 1000 ms, prorated by covered length: deny dispatch when the sum is at or above RT_LIMIT x L/1000, L the covered length (875 to 1000 ms); the worst true 1000 ms window then holds at most 954.5 ms of RT, delivering Fair at least 45.5 ms (R4-R1-3) |
 | RT_FAIR_GUARANTEE | 45 ms Fair per 1000 ms window (target 50; 5 ms allowance for projection and delivery) |
+| MAX_CRITICAL_SECTION | 10 ms: the worst declared bounded lock hold across every lock class (rq, AS, grant, futex bucket, domain, page-cache shards; derived from the slowest bounded section — a 64-entry magazine refill of non-blocking pops and a 64-page shootdown batch), so the 30 ms watchdog threshold (40) exceeds every bounded critical section by 3x (R9-R1-4) |
 | SLICE_MAX | 4_000_000 ns |
 | SLICE_RULE | slice = clamp(SLICE_FLOOR * 1024 / weight, SLICE_FLOOR, SLICE_MAX): 750 us at weight 1024, SLICE_MAX at weight 192 and below; lower-weight tasks get longer turns, heavier tasks keep the floor (R3-R1-10, R4-R1-9, R4-R5-3) |
 | KWORKER_BUDGET | 2_000_000 ns |
@@ -100,7 +101,7 @@ WakeFlags  = struct { preempt_if_outranks: bool }   // evaluated on the wake pat
 
 **Algorithm**
 Fair class policy (complete EEVDF):
-1. vtime advances at every interrupt return from the per-CPU accounting delta; eligibility: a task is eligible when ve <= rq.vtime under signed comparison; ve is clamped at wake rebase (R8-R1b-2): the rebase applies ve_new = max(ve_old - ve_base + vtime_dst, vtime_dst - 2*SLICE_MAX), so unclamped negative lag cannot accumulate with sleep duration (a long-sleeping task wakes with bounded credit, preventing back-to-back SLICE_MAX monopolization). ve is carried across sleeps (lag carry); ve is rebased in signed arithmetic at every enqueue onto a different runqueue, whether by pull migration or by wake placement: ve_new = ve_old - ve_base + vtime_dst (R3-R1-1, R4-R1-7, R5-R1-2); ve may go negative under credit.
+1. vtime advances at every interrupt return from the per-CPU accounting delta; eligibility: a task is eligible when ve <= rq.vtime under signed comparison; ve is clamped at every wake enqueue, same or different runqueue (R8-R1b-2, R9-R1-2): at wake placement the carried ve is first rebased (ve_old - ve_base + vtime_dst on the target runqueue) and then clamped, ve_new = max(rebased ve, vtime_dst - 2*SLICE_MAX), so unclamped negative lag cannot accumulate with sleep duration regardless of the wake target (a long-sleeping task wakes with bounded credit, preventing back-to-back SLICE_MAX monopolization). A sleeping task's ve is otherwise carried (lag carry); ve is rebased in signed arithmetic at every enqueue onto a different runqueue, whether by pull migration or by wake placement: ve_new = ve_old - ve_base + vtime_dst (R3-R1-1, R4-R1-7, R5-R1-2); ve may go negative under credit.
 2. At each enqueue after service: vd = ve + slice * 1024 / weight. The pick selects the eligible task with minimum vd; when the local queue is non-empty and no node is eligible, pick the node with minimum ve and run it; while it is the only runnable task its ve and vtime advance at equal rates, so eligibility may not restore until another task arrives: the fallback rule, not eligibility restoration, is what guarantees progress (R3-R1-1, R4-R1-8).
 3. After service of s ns: ve += s * 1024 / weight.
 4. Maintenance cost: O(k log n) per vtime advance for k eligibility flips; O(log n) amortized per pick. The tree stores per-subtree minimum vd among eligible nodes and per-subtree minimum ve among ineligible nodes, so the maintenance pass descends to the flipping nodes without scanning (R3-R1-12).

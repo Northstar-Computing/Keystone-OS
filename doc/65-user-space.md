@@ -29,7 +29,6 @@ LogEvent    = struct {           // one structured log record: timestamp ns, sou
     chain:     [u8; 32],
 }
 LogRec     = LogEvent             // the ring element type is the LogEvent record (defined above); N = 2048 = 256 KiB / 128 B (R8-R5-3)
-LogRec     = LogEvent             // the ring element type is the LogEvent record (defined above); N = 2048 = 256 KiB / 128 B (R8-R5-3)
 LogRing      = struct {           // pre-allocated at boot, 256 KiB
     ring:     [LogRec; N],        // fixed-size records, at most 128 B; bounded
     head:     AtomicU32,          // formatting; no allocation and no I/O on the write
@@ -62,13 +61,6 @@ Kbd         = struct {            // the kernel-side PS/2 driver contract lives 
 }
 
 Runtime      = struct {           // the user-space runtime every program runs on
-    clock:    ClockFastPath,     // the runtime hosts the clock fast path (30): the
-                                  // inline tsc_readout sequence (acquire-load of the
-                                  // seqlock, RDTSCP, field reads, re-check, retry per
-                                  // 30) as the documented fast path; the ABI code
-                                  // page's entry_clock_read veneer is retained for one
-                                  // ABI version; entry_getcpu uses RDTSCP's TSC_AUX
-                                  // per 05 (R8-R3-8)
     clock:    ClockFastPath,     // the runtime hosts the clock fast path (30): the
                                   // inline tsc_readout sequence (acquire-load of the
                                   // seqlock, RDTSCP, field reads, re-check, retry per
