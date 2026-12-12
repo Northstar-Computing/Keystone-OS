@@ -63,8 +63,10 @@ Domain      = struct {
                                     // space to the buddy or edge pools under the domain
                                     // lock, decrementing len and owned together by
                                     // the drained count (the owned == len identity
-                                    // holds at all three mutation points: pop, insert,
-                                    // drain; R10-R2-6); the
+                                    // holds at all four mutation points: pop, insert,
+                                    // drain, and refill (refill sets both to the batch
+                                    // count in one step; the magazine is empty at
+                                    // refill; R11-R2-1); the
                                     // quiescent identity of invariant 5 is the state
                                     // classification, not this counter (R8-R2-2);
                                     // global free memory for 80's stage-0 OOM trigger is
@@ -96,7 +98,7 @@ Transition table (all transitions are single CAS operations on FrameWord; R2-R2-
 | (Owned, 0) | (Reclaim, 0) | free: single CAS; a concurrent duplicate free fails the CAS and returns KErr::Invalid | Acquire on the CAS |
 | (Reclaim, 0) | (Free or Magazine, 0) | CAS winner completes free | release on list insert |
 | (Owned, 0) | (Sub, stamp=head low 8 bits) | split critical section, domain lock held | Acquire on the CAS |
-| (Sub, any) | (Free or Magazine, 0) | last-drop free winner, before list insertion | release on list insert |
+| (Sub, any) | (Free, 0) | last-drop free winner, before list insertion; covered frames re-enter solely inside the head's order-9 buddy/edge free path, never the magazine path (R11-R2-3: a magazine insertion would double-own a covered frame) | release on list insert |
 | (Sub, any) | any other | never; retain, drop_ref, and free on a Sub-tagged frame return KErr::Invalid | none |
 | (Boot, any) | any | never; boot frames are not allocatable | none |
 

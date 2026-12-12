@@ -33,29 +33,36 @@ OOM parameters (design parameters per the 90 boundary rule; R7-R5-12, R8-R5-14):
 | KILL_ENTRY_WINDOW | 500 ms of sustained stage-1/2 activity before kill entry |
 | KILL_DAMPEN_INTERVAL | 500 ms minimum interval between kills |
 
-EntropyPool  = struct {
-    state:   CsprngState,         // ChaCha20-based DRBG
-    estimate: AtomicU64,          // bits of entropy mixed, per the credit table below
-}
-
 SecEvent    = struct {           // one audit record bound for the 65 structured log:
                                   // class (verify-fail, revoke, oom-kill, iommu-violation,
                                   // log-chain-break, entropy-state quarantine/reseed,
                                   // kernel-log saturation, kworker overrun, watchdog
                                   // removal, task-termination, service-failure,
-                                  // drain-failure — the closed set of every LogRing
+                                  // drain-failure, ro-wrap — the closed set of every LogRing
                                   // writer's event classes: the verification path (25),
                                   // grant ops (60), OOM (this doc), the IOMMU (50),
                                   // the log chain (65), entropy (40), the log path
                                   // itself (65), the kwokers (20), the watchdog drain
-                                  // (40), task termination (30/40 exception paths),
-                                  // service failures and read-only-volume wrap (65);
+                                  // (40, which owns the drain-failure class on its
+                                  // stalled-drain path), task termination (30/40
+                                  // exception paths), service failures (65) and
+                                  // read-only-volume wrap (the ro-wrap class, 65);
                                   // checked at implementation by the payload-content
                                   // review of R8-R4-4; R10-R4-1), actor ProcessId,
                                   // detail payload with no secret material (R8-R4-4);
                                   // owner: here (R7-R5-5 residual, R8-R5-0; moved into
                                   // Formal Definitions per R8-R5-10; R9-R4-5)
-```
+    class:     u8,                // the closed class set above (R11-R5-1: fields now
+                                  // explicit)
+    actor:     ProcessId,         // the acting process, 25
+    payload:   [u8; 48],          // class-specific detail, no secret material
+}
+
+EntropyPool  = struct {
+    state:   CsprngState,         // ChaCha20-based DRBG
+    estimate: AtomicU64,          // bits of entropy mixed, per the credit table below
+}
+
 There is no Principal or CapSet type: authority flows only through handle rights with the transfer rule (25, 60). The ASLR and getrandom policy below is part of this document.
 
 **Algorithm**
@@ -80,7 +87,7 @@ Hardening baseline:
 10. Speculative execution: on CPUs with architectural mitigations, no software thunking; otherwise retpoline-class mitigation at boot and it is recorded. Residual exposure is the exception record below, not a silent omission.
 
 Memory pressure policy, stages in order (R2-R4-11):
-0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve (the formula of 10: buddy free_count + edge pool count + magazine len per domain; in-flight page-cache fill frames — shard-published but not yet LRU-inserted, 55 — count as free only at quiescence; R10-R2-1).
+0. Entry trigger: reclaim begins when global free memory falls below the 64 MiB reserve (the formula of 10: buddy free_count + edge pool count + magazine len per domain; in-flight page-cache fill frames are Owned and outside the formula's three terms (a fill parks across its device I/O, so quiescence does not imply zero in-flight fills); the formula therefore understates free memory by at most the bounded in-flight count and never overstates it (R10-R2-1, amended R11-R2-2).
 1. Reclaim clean page-cache frames (55): immediate, no I/O.
 2. Write back dirty page-cache frames within the bounded per-device budget (55).
 3. Kill-entry threshold: kill only when stages 1 and 2 cannot raise free memory above the reserve within 500 ms of sustained stage-1/2 activity. Victim selection (R3-R4-5): rank by absolute charged frames first, with charged over quota only as a secondary preference among near-equal consumers; the OOM-protected set (init, the console service, the log service) is skipped unless it is the only remaining candidate; ties break toward the longer-lived process; when no unprotected process has a nonzero charge, the policy records the condition and refuses to kill. The victim score draws on 25's charged counter, the single charge owner (mappings, pins, page-cache frames, kernel buffers including socket queues, and grant-held frames until freed); the highest-ranked victim is killed; the OOM audit event uses the pre-allocated LogRing write path (65), safe under exhaustion. Kill dampening: a minimum 500 ms interval between kills, a per-process kill counter in the audit record, and escalation to a forced reclaim before any second kill of the same process. The console path and the kernel reserve are protected by pre-reserved frames.
@@ -196,7 +203,7 @@ Algorithm complexity: not applicable (policy document; the checks above are the 
 4. A revoked grant cannot be re-mapped; the epoch check rejects stale grants (enforcement: Construct, verified by 92 row VP-60-2; 60; R4-R5-5).
 5. Every privileged operation appears in the register above with reviewer and preconditions (enforcement: audit; the table is the artifact).
 6. The OOM kill target is computed only from recorded inputs (the charged and quota counters, the declared protected set, and process lifetime), never from unrecorded heuristics (R4-R4-9) (enforcement: audit).
-7. No exception is active without a record in the table above (enforcement: panic; the release gate refuses).
+7. No exception is active without a record in the table above; milestone-scoping deferrals recorded in 01's coverage table (its designed/deferred/non-goal dispositions) are owned by 01 and need no 80 record — 01 is the milestone-scoping owner, 80 the risk-exception owner (R11-R4-5; enforcement: panic; the release gate refuses).
 
 **Integration Points**
 Depends on: 01 (policy, mandatory features), 70 (feature checks, trust chain), 25 (grant model, quota), 15 (W^X), 50 (IOMMU), 65 (log).
@@ -206,8 +213,7 @@ Signatures at the boundary:
 fn verify_image(buf: &[u8]) -> Result<ImageId, KErr>   // signature per manifest + digest pipeline per MiB (R7-R4-17)
 fn getrandom(out: &mut [u8]) -> Result<(), KErr>
 fn audit(ev: SecEvent) -> Result<(), KErr>
-
-```text
+```
 
 **Known Limitations**
 Key rotation and delegated-key revocation require a rebuild; the compiled-in list is the mechanism (70, 92). No mandatory access control in R1; the capability grant model is the only policy mechanism. On-disk authenticity is out of scope for the fixed root volume (55) and crc32c is accidental-corruption detection only. Constant-time evidence for the DRBG is pending; until recorded, the DRBG requirement is stated but not claimed as verified.
